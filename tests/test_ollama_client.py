@@ -5,7 +5,7 @@ from unittest import mock
 
 import httpx
 
-from core.ollama_client import OllamaClient
+from coder_ai.core.ollama_client import OllamaClient
 
 
 class OllamaClientTests(unittest.TestCase):
@@ -16,7 +16,7 @@ class OllamaClientTests(unittest.TestCase):
         response = mock.Mock()
         response.json.return_value = {"message": {"content": "answer"}}
 
-        with mock.patch("core.ollama_client.httpx.post", return_value=response) as post:
+        with mock.patch("coder_ai.core.ollama_client.httpx.post", return_value=response) as post:
             result = OllamaClient(base_url="http://localhost:11434/").chat("hello")
 
         self.assertEqual(result, "answer")
@@ -37,9 +37,43 @@ class OllamaClientTests(unittest.TestCase):
             "404", request=mock.Mock(), response=mock.Mock()
         )
 
-        with mock.patch("core.ollama_client.httpx.post", return_value=response):
+        with mock.patch("coder_ai.core.ollama_client.httpx.post", return_value=response):
             with self.assertRaises(httpx.HTTPStatusError):
                 OllamaClient().chat("hello")
+
+    def test_version_queries_version_endpoint(self) -> None:
+        """Return the server version from /api/version."""
+        response = mock.Mock()
+        response.json.return_value = {"version": "0.40.18"}
+
+        with mock.patch("coder_ai.core.ollama_client.httpx.get", return_value=response) as get:
+            version = OllamaClient(base_url="http://example:1234").version()
+
+        self.assertEqual(version, "0.40.18")
+        get.assert_called_once_with("http://example:1234/api/version", timeout=3.0)
+
+    def test_list_models_returns_model_names(self) -> None:
+        """Return the installed model names from /api/tags."""
+        response = mock.Mock()
+        response.json.return_value = {
+            "models": [{"name": "qwen2.5-coder:7b"}, {"name": "llama3:8b"}]
+        }
+
+        with mock.patch("coder_ai.core.ollama_client.httpx.get", return_value=response):
+            models = OllamaClient().list_models()
+
+        self.assertEqual(models, ["qwen2.5-coder:7b", "llama3:8b"])
+
+    def test_custom_model_and_host_are_used_for_chat(self) -> None:
+        """Send chat requests to the configured host with the configured model."""
+        response = mock.Mock()
+        response.json.return_value = {"message": {"content": "ok"}}
+
+        with mock.patch("coder_ai.core.ollama_client.httpx.post", return_value=response) as post:
+            OllamaClient(model="llama3:8b", base_url="http://gpu-box:11434").chat("hi")
+
+        self.assertEqual(post.call_args.args[0], "http://gpu-box:11434/api/chat")
+        self.assertEqual(post.call_args.kwargs["json"]["model"], "llama3:8b")
 
 
 if __name__ == "__main__":

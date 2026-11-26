@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "coder-ai"
+dynamic = ["version"]
+description = "A local-first AI coding terminal powered by Ollama."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Mamunur Rashid" }]
+keywords = ["ai", "coding-assistant", "ollama", "terminal", "textual", "tui"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development",
+]
+dependencies = [
+    "httpx>=0.27",
+    "platformdirs>=4.0",
+    "rich>=13.0",
+    "textual>=1.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+coder = "coder_ai.cli:main"
+coder-ai = "coder_ai.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/mamunur105/coder-ai"
+Repository = "https://github.com/mamunur105/coder-ai"
+Issues = "https://github.com/mamunur105/coder-ai/issues"
+
+[tool.setuptools.dynamic]
+version = { attr = "coder_ai.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
