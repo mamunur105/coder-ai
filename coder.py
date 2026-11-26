@@ -1,7 +1,10 @@
 """CODER AI interactive terminal application."""
 
 import asyncio
+import shutil
 import subprocess
+import sys
+
 from rich.text import Text
 from textual import work
 from textual.app import App, ComposeResult
@@ -9,6 +12,28 @@ from textual.containers import Container, Horizontal
 from textual.widgets import Button, Footer, Header, Input, RichLog, Static
 
 from core.ollama_client import OllamaClient
+
+
+def clipboard_command(
+    platform: str = sys.platform,
+) -> tuple[list[str], str] | None:
+    """Return the native clipboard command and its input encoding, if any."""
+    if platform == "darwin":
+        candidates = [(["pbcopy"], "utf-8")]
+    elif platform == "win32":
+        candidates = [(["clip"], "utf-16")]
+    else:
+        candidates = [
+            (["wl-copy"], "utf-8"),
+            (["xclip", "-selection", "clipboard"], "utf-8"),
+            (["xsel", "--clipboard", "--input"], "utf-8"),
+        ]
+
+    for command, encoding in candidates:
+        if shutil.which(command[0]):
+            return command, encoding
+
+    return None
 
 
 class CoderApp(App):
@@ -109,7 +134,7 @@ class CoderApp(App):
                 yield Button("Copy Conversation", id="copy-chat")
 
             yield Static(
-                "Enter: Send Prompt    Ctrl+C: Exit",
+                "Enter: Send Prompt    Ctrl+Q: Exit",
                 id="help",
             )
 
@@ -190,7 +215,7 @@ class CoderApp(App):
                 self.notify("No AI answer available yet.", severity="warning")
                 return
 
-            self.copy_to_clipboard(self.last_answer, "Last answer copied!")
+            self.copy_text(self.last_answer, "Last answer copied!")
 
         elif event.button.id == "copy-chat":
             if not self.conversation_history:
@@ -198,34 +223,26 @@ class CoderApp(App):
                 return
 
             full_chat = "\n\n".join(self.conversation_history)
-            self.copy_to_clipboard(full_chat, "Conversation copied!")
+            self.copy_text(full_chat, "Conversation copied!")
 
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        """Handle clipboard button actions."""
-        if event.button.id == "copy-answer":
-            self.copy_text(self.last_answer)
-
-        elif event.button.id == "copy-chat":
-            full_chat = "\\n\\n".join(self.conversation_history)
-            self.copy_text(full_chat)
-
-    def copy_text(self, content: str) -> None:
-        """Copy text to the macOS clipboard."""
-        if not content:
-            self.notify("Nothing to copy.", severity="warning")
-            return
+    def copy_text(self, content: str, message: str) -> None:
+        """Copy text to the system clipboard and notify the user."""
+        native = clipboard_command()
 
         try:
-            import subprocess
-
-            subprocess.run(
-                ["pbcopy"],
-                input=content,
-                text=True,
-                check=True,
-            )
-            self.notify("Copied to clipboard!")
-        except Exception as error:
+            if native is None:
+                # No native tool found; use the terminal's OSC 52 support.
+                self.copy_to_clipboard(content)
+            else:
+                command, encoding = native
+                subprocess.run(
+                    command,
+                    input=content.encode(encoding),
+                    check=True,
+                    timeout=5,
+                )
+            self.notify(message)
+        except (OSError, subprocess.SubprocessError) as error:
             self.notify(
                 f"Clipboard error: {error}",
                 severity="error",
