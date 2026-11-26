@@ -3,6 +3,7 @@
 import contextlib
 import importlib
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -18,10 +19,22 @@ import httpx
 import coder_ai
 from coder_ai import cli
 from coder_ai.config.settings import ConfigError, Settings
+from coder_ai.hardware.models import (
+    GPU_DETECTED,
+    GPU_INTEGRATED,
+    CPUInfo,
+    GPUInfo,
+    HardwareProfile,
+    MemoryInfo,
+    OSInfo,
+    RuntimeInfo,
+    StorageInfo,
+)
 from coder_ai.setup import doctor
 from coder_ai.setup.initial import run_setup
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+GIB = 1024**3
 
 
 def run_cli(*args: str) -> tuple[int, str, str]:
@@ -48,6 +61,64 @@ def fake_client(
         instance.version.return_value = version
     instance.list_models.return_value = list(models)
     return mock.Mock(return_value=instance)
+
+
+def sample_profile() -> HardwareProfile:
+    """Build a fixed Apple Silicon hardware profile."""
+    memory = MemoryInfo(16 * GIB, 6 * GIB, 10 * GIB, "test")
+    return HardwareProfile(
+        os=OSInfo("macOS", "15.1", "24.1.0", "arm64", "arm64", False),
+        cpu=CPUInfo("Apple", "Apple M2 Pro", "arm64", 10, 10),
+        memory=memory,
+        gpus=(GPUInfo("Apple", "Apple M2 Pro", GPU_INTEGRATED, None, True, 16 * GIB,
+                      16, "Metal 4", "test"),),
+        gpu_detection=GPU_DETECTED,
+        storage=StorageInfo("~/.ollama/models", True, "~/.ollama/models", 500 * GIB, 200 * GIB),
+        runtime=RuntimeInfo("3.12.16", "CPython", "~/venv/bin/python", "~/src/coder_ai", True),
+    )
+
+
+def patch_hardware(test: unittest.TestCase) -> None:
+    """Replace real hardware detection with the sample profile for one test."""
+    patcher = mock.patch.object(doctor, "detect_hardware", return_value=sample_profile())
+    patcher.start()
+    test.addCleanup(patcher.stop)
+
+
+class HardwareCommandTests(unittest.TestCase):
+    """Verify the `coder hardware` command."""
+
+    def run_hardware(self, *args: str) -> tuple[int, str]:
+        """Run `coder hardware` with the sample profile."""
+        with mock.patch("coder_ai.hardware.detect_hardware", return_value=sample_profile()):
+            code, out, _ = run_cli("hardware", *args)
+        return code, out
+
+    def test_text_report(self) -> None:
+        """Print a readable profile."""
+        code, out = self.run_hardware()
+        self.assertEqual(code, 0)
+        for text in ("Operating system  macOS 15.1", "Architecture", "Apple M2 Pro",
+                     "10 physical, 10 logical", "16.0 GiB total", "unified memory",
+                     "200.0 GiB free of 500.0 GiB", "3.12.16"):
+            self.assertIn(text, out)
+
+    def test_json_output(self) -> None:
+        """Print valid JSON with the full profile."""
+        code, out = self.run_hardware("--json")
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["cpu"]["physical_cores"], 10)
+        self.assertEqual(data["memory"]["total_bytes"], 16 * GIB)
+        self.assertTrue(data["gpus"][0]["unified_memory"])
+        self.assertIsNone(data["gpus"][0]["vram_bytes"])
+
+    def test_help_lists_hardware(self) -> None:
+        """Describe the hardware command and its --json option."""
+        _, out, _ = run_cli("--help")
+        self.assertIn("hardware", out)
+        _, out, _ = run_cli("hardware", "--help")
+        self.assertIn("--json", out)
 
 
 class PackageTests(unittest.TestCase):
@@ -119,6 +190,7 @@ class DoctorTests(unittest.TestCase):
         """Point doctor at an empty temporary config location."""
         self._tmp = tempfile.TemporaryDirectory()
         self.config = Path(self._tmp.name) / "config.toml"
+        patch_hardware(self)
 
     def tearDown(self) -> None:
         """Remove the temporary directory."""
@@ -181,6 +253,24 @@ class DoctorTests(unittest.TestCase):
         self.assertIn("Invalid TOML", out)
         client_class.assert_not_called()
 
+    def test_doctor_includes_hardware_summary(self) -> None:
+        """Show CPU, memory, GPU and disk lines as information only."""
+        code, out = self.run_doctor(fake_client())
+        self.assertEqual(code, 0)
+        self.assertIn("[INFO] CPU", out)
+        self.assertIn("Apple M2 Pro, 10 physical, 10 logical", out)
+        self.assertIn("16.0 GiB total", out)
+        self.assertIn("unified memory", out)
+        self.assertIn("200.0 GiB free at ~/.ollama/models", out)
+
+    def test_doctor_survives_hardware_detection_failure(self) -> None:
+        """Warn and keep checking when hardware detection crashes."""
+        with mock.patch.object(doctor, "detect_hardware", side_effect=RuntimeError("boom")):
+            code, out = self.run_doctor(fake_client())
+        self.assertEqual(code, 0)
+        self.assertIn("[WARN] Hardware", out)
+        self.assertIn("Ollama 0.40.18 reachable", out)
+
     def test_doctor_command_is_wired(self) -> None:
         """Dispatch `coder doctor` to run_doctor."""
         with mock.patch("coder_ai.setup.doctor.run_doctor", return_value=0) as run:
@@ -198,6 +288,7 @@ class SetupTests(unittest.TestCase):
         root = Path(self._tmp.name)
         self.config = root / "config" / "config.toml"
         self.logs = root / "logs"
+        patch_hardware(self)
 
     def tearDown(self) -> None:
         """Remove the temporary directory."""

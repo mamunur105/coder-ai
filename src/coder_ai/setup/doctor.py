@@ -17,6 +17,14 @@ from coder_ai.config.settings import (
     resolve_settings,
 )
 from coder_ai.core.ollama_client import OllamaClient
+from coder_ai.hardware import detect_hardware
+from coder_ai.hardware.report import (
+    describe_cores,
+    describe_cpu,
+    describe_memory,
+    format_bytes,
+    gpu_lines,
+)
 from coder_ai.ui.app import clipboard_command
 
 OK, WARN, FAIL, INFO = "OK", "WARN", "FAIL", "INFO"
@@ -77,6 +85,23 @@ def _ollama_checks(client: OllamaClient, model: str) -> list[Check]:
     return checks
 
 
+def _hardware_checks() -> list[Check]:
+    """Summarize the hardware profile as informational checks."""
+    try:
+        profile = detect_hardware()
+    except Exception as error:  # Diagnostics must never stop doctor itself.
+        return [Check(WARN, "Hardware", f"Detection failed: {error}")]
+
+    storage = profile.storage
+    checks = [
+        Check(INFO, "CPU", f"{describe_cpu(profile.cpu)}, {describe_cores(profile.cpu)}"),
+        Check(INFO, "Memory", describe_memory(profile.memory)),
+        *(Check(INFO, label, value) for label, value in gpu_lines(profile)),
+        Check(INFO, "Disk", f"{format_bytes(storage.free_bytes)} free at {storage.path}"),
+    ]
+    return checks
+
+
 def collect_checks(
     path: Path | None = None,
     environ: Mapping[str, str] | None = None,
@@ -89,6 +114,7 @@ def collect_checks(
         Check(INFO, "Platform", f"{platform.system()} {platform.machine()}"),
         Check(OK if sys.version_info >= MIN_PYTHON else FAIL, "Python",
               f"{python} ({sys.executable})"),
+        *_hardware_checks(),
     ]
 
     try:

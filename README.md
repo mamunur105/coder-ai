@@ -17,10 +17,12 @@ CODER AI is an interactive terminal application, built with [Textual](https://te
 - `coder` and `coder-ai` commands, plus `--version` and `--help`
 - `coder doctor`: checks Python, configuration, Ollama connectivity and installed models
 - `coder setup`: creates the config and log directories and checks your environment
+- `coder hardware`: read-only profile of OS, CPU, memory, GPU and model storage, with `--json` output
 - Configurable Ollama host and model, stored outside the repository
 
 ### Planned
 
+- Model recommendations based on the detected hardware
 - Model selector and live provider status in the UI
 - Conversation context across turns and streaming responses
 - Guided first-run setup, including model installation with your permission
@@ -57,6 +59,7 @@ This installs the `coder` and `coder-ai` commands into the virtual environment.
 ```bash
 coder setup      # create config and log directories, then check the environment
 coder doctor     # diagnose Python, config, Ollama connectivity and models
+coder hardware   # show this computer's hardware profile (add --json for JSON)
 coder            # open the interactive terminal (coder-ai does the same)
 coder --version
 coder --help
@@ -100,6 +103,36 @@ Settings are applied in this order, later ones winning:
 
 Hosts can be written as `host`, `host:port` or a full URL. `coder setup` never overwrites an existing config file. Do not store API keys or other secrets in the config file.
 
+## Hardware detection
+
+`coder hardware` collects the facts CODER AI will use to recommend suitable local models. Example output from a 16 GB M2 Pro MacBook Pro:
+
+```text
+$ coder hardware
+Operating system  macOS 27.2.1 (kernel 27.2.0)
+Architecture      arm64
+CPU               Apple M2 Pro
+CPU cores         10 physical, 10 logical
+Memory            16.0 GiB total, 5.8 GiB available (estimate)
+GPU               Apple M2 Pro: integrated, 16 GPU cores, Metal 4
+GPU memory        unified memory, shared with the CPU (16.0 GiB total)
+Model storage     201.7 GiB free of 460.4 GiB at ~/.ollama/models
+Python            3.12.16 (CPython) ~/coder-ai/.venv/bin/python
+CODER AI          ~/coder-ai/src/coder_ai
+```
+
+`coder hardware --json` prints the same profile as JSON (`schema_version: 1`). Sizes are in bytes, and any value that could not be determined is `null` rather than a guess. `gpu_detection` is `detected`, `none_found` (detection worked and found no GPU) or `unavailable` (detection itself failed). A `notes` list explains anything that could not be read. `coder doctor` also shows a short hardware summary.
+
+Detection is read-only. It runs only standard system tools with timeouts, needs no administrator rights, makes no network calls and sends nothing anywhere. Paths are shown relative to `~`, and no hostnames, usernames or serial numbers are collected.
+
+| Platform | Sources |
+|---|---|
+| macOS | `sysctl`, `vm_stat`, `sw_vers`, `system_profiler SPDisplaysDataType` |
+| Linux | `/etc/os-release`, `/proc/cpuinfo`, `/proc/meminfo`, `/sys/class/drm`, plus `nvidia-smi` and `lspci` if installed |
+| Windows | Registry (CPU, architecture, display adapters), PowerShell `Win32_Processor` (core counts), `GlobalMemoryStatusEx` (memory) |
+
+On Apple Silicon, the GPU uses **unified memory** shared with the CPU, so it is reported as unified memory, never as dedicated VRAM. Model storage is measured where Ollama keeps models: `OLLAMA_MODELS` if set, otherwise `~/.ollama/models` (or `/usr/share/ollama/.ollama/models` for the Linux service install).
+
 ## Development
 
 ```bash
@@ -118,6 +151,12 @@ src/coder_ai/
 ├── ui/app.py                      Textual terminal application (CoderApp)
 ├── core/ollama_client.py          Client for the Ollama HTTP API
 ├── config/settings.py             Settings, config file and platform directories
+├── hardware/                      Read-only hardware detection
+│   ├── detector.py                Builds the profile; storage and runtime info
+│   ├── models.py                  Typed profile data structures
+│   ├── probe.py                   Guarded command, file and registry access
+│   ├── report.py                  Text formatting
+│   └── platforms/                 macos.py, linux.py, windows.py
 └── setup/                         doctor and setup commands
 tests/                             unittest/pytest test suite
 ```
@@ -138,6 +177,15 @@ tests/                             unittest/pytest test suite
 - External supervisors are not implemented yet; the status line always shows "External Supervisor: Not configured".
 - When no native clipboard tool is found, copying relies on the terminal's OSC 52 support, which some terminals block.
 - Tested only with Textual 8.2.8 and Python 3.12.
+
+### Hardware detection limitations
+
+- Only Apple Silicon macOS has been tested on real hardware. Intel macOS, Linux and Windows detection is tested only against simulated system output.
+- macOS "available memory" is an estimate (free + inactive + speculative pages) and will not exactly match Activity Monitor.
+- macOS GPU type for non-Apple GPUs is inferred from the bus (built-in vs PCIe); dedicated VRAM is reported only for PCIe GPUs.
+- Linux: VRAM is reported for NVIDIA GPUs (via `nvidia-smi`) and AMD GPUs (via the `amdgpu` driver). Intel GPUs and others have unknown VRAM. GPU models other than NVIDIA need `lspci`. The physical core count is unknown on CPUs whose `/proc/cpuinfo` lacks core IDs (common on ARM). Whether Python runs under emulation is not detected.
+- Windows: GPU type is marked unknown except for NVIDIA. Adapter memory comes from the driver's registry entry; for integrated GPUs it is a small reserved amount, not usable shared memory. Core counts need PowerShell.
+- Ollama may be configured with a different `OLLAMA_MODELS` in its own service environment than in your shell; the profile reflects your shell.
 
 ## Privacy
 

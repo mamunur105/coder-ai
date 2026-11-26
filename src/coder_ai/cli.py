@@ -1,6 +1,7 @@
 """Command-line entry point for the ``coder`` and ``coder-ai`` commands."""
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
 
@@ -29,7 +30,29 @@ def build_parser() -> argparse.ArgumentParser:
         "doctor",
         help="check Python, configuration, Ollama connectivity and installed models",
     )
+    hardware = commands.add_parser(
+        "hardware",
+        help="show a read-only profile of this computer's CPU, memory, GPU and storage",
+    )
+    hardware.add_argument(
+        "--json",
+        action="store_true",
+        help="print the profile as machine-readable JSON",
+    )
     return parser
+
+
+def show_hardware(as_json: bool) -> int:
+    """Detect hardware and print it as text or JSON."""
+    from coder_ai.hardware import detect_hardware
+    from coder_ai.hardware.report import format_profile
+
+    profile = detect_hardware()
+    if as_json:
+        print(json.dumps(profile.to_dict(), indent=2))
+    else:
+        print(format_profile(profile))
+    return 0
 
 
 def launch_ui() -> int:
@@ -60,5 +83,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         from coder_ai.setup.doctor import run_doctor
 
         return run_doctor()
+
+    if args.command == "hardware":
+        return show_hardware(args.json)
 
     return launch_ui()
