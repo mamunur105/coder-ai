@@ -1,0 +1,77 @@
+# --- Virtual environments ---
+.venv/
+.venv*/
+venv/
+env/
+ENV/
+.python-version
+
+# --- Python bytecode and caches ---
+__pycache__/
+*.py[cod]
+*$py.class
+.mypy_cache/
+.ruff_cache/
+.pytype/
+.pyre/
+
+# --- Build and packaging artifacts ---
+build/
+dist/
+*.egg-info/
+*.egg
+.eggs/
+wheels/
+pip-wheel-metadata/
+*.whl
+*.tar.gz
+
+# --- Testing and coverage ---
+.pytest_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# --- Secrets and credentials ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+secrets.*
+credentials.*
+*.secret
+.netrc
+
+# --- Local logs, reports and temporary files ---
+logs/
+reports/
+*.log
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+tmp/
+temp/
+
+# --- OS files ---
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# --- Editors and IDEs ---
+.vscode/
+.idea/
+*.sublime-*
