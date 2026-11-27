@@ -19,6 +19,7 @@ import httpx
 import coder_ai
 from coder_ai import cli
 from coder_ai.config.settings import ConfigError, Settings
+from coder_ai.context.limits import ContextSettings
 from coder_ai.hardware.models import (
     GPU_DETECTED,
     GPU_INTEGRATED,
@@ -30,8 +31,16 @@ from coder_ai.hardware.models import (
     RuntimeInfo,
     StorageInfo,
 )
+from coder_ai.models.schema import (
+    STATE_READY,
+    STATE_STOPPED,
+    ModelInfo,
+    ModelInventory,
+    OllamaStatus,
+)
 from coder_ai.setup import doctor
 from coder_ai.setup.initial import run_setup
+from coder_ai.setup.wizard import SetupIO
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GIB = 1024**3
@@ -52,14 +61,23 @@ def fake_client(
     version: str | Exception = "0.40.18",
     models: tuple[str, ...] = ("qwen2.5-coder:7b",),
 ) -> mock.Mock:
-    """Build a mock OllamaClient class with the given version and models."""
-    instance = mock.Mock()
+    """Build a mock OllamaClient class exposing only read-only endpoints."""
+    instance = mock.Mock(spec=["base_url", "version", "tags", "show", "list_models"])
     instance.base_url = "http://localhost:11434"
     if isinstance(version, Exception):
         instance.version.side_effect = version
     else:
         instance.version.return_value = version
+    entry = {"size": 4683087561, "details": {"family": "qwen2", "parameter_size": "7.6B",
+                                             "quantization_level": "Q4_K_M"}}
+    instance.tags.return_value = {"models": [{"name": name, **entry} for name in models]}
     instance.list_models.return_value = list(models)
+    instance.show.return_value = {
+        "capabilities": ["completion", "tools", "insert"],
+        "model_info": {"general.architecture": "qwen2", "qwen2.context_length": 32768,
+                       "qwen2.block_count": 28, "qwen2.embedding_length": 3584,
+                       "qwen2.attention.head_count": 28, "qwen2.attention.head_count_kv": 4},
+    }
     return mock.Mock(return_value=instance)
 
 
@@ -80,9 +98,142 @@ def sample_profile() -> HardwareProfile:
 
 def patch_hardware(test: unittest.TestCase) -> None:
     """Replace real hardware detection with the sample profile for one test."""
-    patcher = mock.patch.object(doctor, "detect_hardware", return_value=sample_profile())
-    patcher.start()
-    test.addCleanup(patcher.stop)
+    patchers = (
+        mock.patch.object(doctor, "detect_hardware", return_value=sample_profile()),
+        # Pretend the Ollama CLI is installed so results do not depend on this machine.
+        mock.patch("coder_ai.models.ollama.find_cli", return_value=Path("/usr/local/bin/ollama")),
+        mock.patch("coder_ai.models.ollama.cli_version", return_value="0.40.18"),
+    )
+    for patcher in patchers:
+        patcher.start()
+        test.addCleanup(patcher.stop)
+
+
+def sample_inventory(ready: bool = True) -> ModelInventory:
+    """Build a fixed inventory, ready with one model or with Ollama stopped."""
+    status = OllamaStatus(
+        state=STATE_READY if ready else STATE_STOPPED,
+        message="Ollama 0.40.18 is running at http://localhost:11434." if ready else
+                "Ollama is installed but not running at http://localhost:11434. Start it "
+                "by opening the Ollama app or running `ollama serve`.",
+        host="http://localhost:11434", host_source="default", local=True,
+        cli_installed=True, cli_path="/usr/local/bin/ollama", cli_version="0.40.18",
+        api_reachable=ready, api_version="0.40.18" if ready else None, api_error=None,
+    )
+    models = (ModelInfo(name="qwen2.5-coder:7b", model="qwen2.5-coder", tag="7b",
+                        family="qwen2", parameter_size="7.6B", quantization_level="Q4_K_M",
+                        size_bytes=4683087561, context_length=32768,
+                        capabilities=("completion", "tools", "insert")),) if ready else ()
+    return ModelInventory(status, models, complete=ready)
+
+
+class ModelsCommandTests(unittest.TestCase):
+    """Verify `coder models`, `coder models list` and `--json`."""
+
+    def run_models(self, *args: str, ready: bool = True) -> tuple[int, str]:
+        """Run a models command with a fixed inventory."""
+        code_for = 0 if ready else 1
+        with mock.patch("coder_ai.models.inventory.collect_inventory",
+                        return_value=(sample_inventory(ready), code_for)):
+            code, out, _ = run_cli("models", *args)
+        return code, out
+
+    def test_models_shows_status_and_table(self) -> None:
+        """Show CLI, service, endpoint, count and the model table."""
+        code, out = self.run_models()
+        self.assertEqual(code, 0)
+        for text in ("Ollama CLI", "installed (/usr/local/bin/ollama, version 0.40.18)",
+                     "Ollama service  running (Ollama 0.40.18)",
+                     "http://localhost:11434 (local, from default)", "1 installed",
+                     "NAME", "qwen2.5-coder:7b", "Q4_K_M", "4.7 GB", "32768",
+                     "completion, tools, insert"):
+            self.assertIn(text, out)
+
+    def test_models_list_shows_table_only(self) -> None:
+        """List models without the status summary."""
+        code, out = self.run_models("list")
+        self.assertEqual(code, 0)
+        self.assertIn("1 model(s) available through http://localhost:11434", out)
+        self.assertNotIn("Ollama service", out)
+
+    def test_models_list_json(self) -> None:
+        """Print valid JSON with status and model metadata."""
+        code, out = self.run_models("list", "--json")
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["status"]["state"], "ready")
+        self.assertEqual(data["models"][0]["quantization_level"], "Q4_K_M")
+
+    def test_unavailable_ollama(self) -> None:
+        """Explain the problem and return exit code 1 without crashing."""
+        code, out = self.run_models(ready=False)
+        self.assertEqual(code, 1)
+        self.assertIn("installed but not running", out)
+        self.assertIn("Ollama service  not running", out)
+        code, out = self.run_models("list", "--json", ready=False)
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out)["status"]["state"], "stopped")
+
+    def run_assessment(self, *args: str, ready: bool = True,
+                       inventory: ModelInventory | None = None) -> tuple[int, str]:
+        """Run compatibility or recommend with fixed inventory and hardware."""
+        inventory = inventory or sample_inventory(ready)
+        with mock.patch("coder_ai.models.inventory.collect_inventory",
+                        return_value=(inventory, 0 if ready else 1)), \
+             mock.patch("coder_ai.hardware.detect_hardware", return_value=sample_profile()):
+            code, out, _ = run_cli("models", *args)
+        return code, out
+
+    def test_compatibility_table(self) -> None:
+        """Show model, classification, tools, memory and reason columns."""
+        code, out = self.run_assessment("compatibility")
+        self.assertEqual(code, 0)
+        for text in ("MODEL", "CLASSIFICATION", "TOOLS", "MEMORY (NEED / BUDGET)",
+                     "MAIN REASON", "qwen2.5-coder:7b", "yes", "GiB (GPU)"):
+            self.assertIn(text, out)
+
+    def test_compatibility_json(self) -> None:
+        """Print valid JSON with an assessment per model."""
+        code, out = self.run_assessment("compatibility", "--json")
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["assessments"][0]["model"], "qwen2.5-coder:7b")
+        self.assertIn(data["assessments"][0]["classification"],
+                      ("compatible", "compatible_with_limitations"))
+
+    def test_recommend_text_and_json(self) -> None:
+        """Show the recommended model as text and JSON."""
+        code, out = self.run_assessment("recommend")
+        self.assertEqual(code, 0)
+        self.assertIn("Recommended model  qwen2.5-coder:7b", out)
+        self.assertIn("Why:", out)
+        code, out = self.run_assessment("recommend", "--json")
+        data = json.loads(out)
+        self.assertEqual(data["recommendation"]["recommended"], "qwen2.5-coder:7b")
+        self.assertNotIn("assessments", data)
+
+    def test_recommend_exit_code_without_suitable_model(self) -> None:
+        """Return 3 when nothing installed is suitable."""
+        empty = ModelInventory(sample_inventory().status, (), complete=True)
+        code, out = self.run_assessment("recommend", inventory=empty)
+        self.assertEqual(code, 3)
+        self.assertIn("No models are installed", out)
+
+    def test_assessment_when_ollama_unavailable(self) -> None:
+        """Explain the Ollama problem with the same JSON shape and exit code 1."""
+        code, out = self.run_assessment("recommend", ready=False)
+        self.assertEqual(code, 1)
+        self.assertIn("installed but not running", out)
+        code, out = self.run_assessment("compatibility", "--json", ready=False)
+        data = json.loads(out)
+        self.assertEqual((code, data["ollama"]["state"], data["assessments"]), (1, "stopped", []))
+
+    def test_help_lists_models(self) -> None:
+        """Describe the models command and its list action."""
+        _, out, _ = run_cli("--help")
+        self.assertIn("models", out)
+        _, out, _ = run_cli("models", "list", "--help")
+        self.assertIn("--json", out)
 
 
 class HardwareCommandTests(unittest.TestCase):
@@ -128,7 +279,16 @@ class PackageTests(unittest.TestCase):
         """Import every package module without side effects."""
         for name in ("coder_ai.cli", "coder_ai.config.settings",
                      "coder_ai.core.ollama_client", "coder_ai.ui.app",
-                     "coder_ai.setup.doctor", "coder_ai.setup.initial"):
+                     "coder_ai.setup.doctor", "coder_ai.setup.initial",
+                     "coder_ai.hardware.detector", "coder_ai.hardware.report",
+                     "coder_ai.hardware.platforms.macos", "coder_ai.hardware.platforms.linux",
+                     "coder_ai.hardware.platforms.windows", "coder_ai.models.ollama",
+                     "coder_ai.models.discovery", "coder_ai.models.inventory",
+                     "coder_ai.models.report", "coder_ai.compatibility.assess",
+                     "coder_ai.compatibility.memory", "coder_ai.compatibility.recommend",
+                     "coder_ai.compatibility.report", "coder_ai.context.manager",
+                     "coder_ai.context.report", "coder_ai.context.builder",
+                     "coder_ai.context.scanner", "coder_ai.context.project"):
             with self.subTest(module=name):
                 importlib.import_module(name)
 
@@ -164,11 +324,18 @@ class ArgumentTests(unittest.TestCase):
         settings = Settings("http://gpu-box:11434", "llama3:8b")
         with (
             mock.patch.object(cli, "load_settings", return_value=settings),
+            mock.patch("coder_ai.context.limits.read_context_settings",
+                       return_value=ContextSettings(max_tokens=8192)),
             mock.patch("coder_ai.ui.app.CoderApp") as app_class,
         ):
             code, _, _ = run_cli()
         self.assertEqual(code, 0)
-        app_class.assert_called_once_with(settings)
+        app_class.assert_called_once_with(settings, tools=mock.ANY, context=mock.ANY)
+        runtime = app_class.call_args.kwargs["tools"]
+        self.assertEqual(runtime.workspace.root, Path.cwd().resolve())
+        context = app_class.call_args.kwargs["context"]
+        self.assertEqual(context.workspace.root, Path.cwd().resolve())
+        self.assertEqual(context.settings.max_tokens, 8192)
         app_class.return_value.run.assert_called_once_with()
 
     def test_invalid_config_does_not_launch_ui(self) -> None:
@@ -271,6 +438,56 @@ class DoctorTests(unittest.TestCase):
         self.assertIn("[WARN] Hardware", out)
         self.assertIn("Ollama 0.40.18 reachable", out)
 
+    def test_doctor_shows_cli_version_and_capabilities(self) -> None:
+        """Report the CLI version and the configured model's capabilities."""
+        client_class = fake_client()
+        code, out = self.run_doctor(client_class)
+        self.assertEqual(code, 0)
+        self.assertIn("/usr/local/bin/ollama (version 0.40.18)", out)
+        self.assertIn("[INFO] Capabilities", out)
+        self.assertIn("completion, tools, insert", out)
+        client_class.return_value.show.assert_called_once_with("qwen2.5-coder:7b")
+
+    def test_doctor_shows_recommended_model(self) -> None:
+        """Report the best installed model and the configured model's suitability."""
+        code, out = self.run_doctor(fake_client())
+        self.assertEqual(code, 0)
+        self.assertIn("[ OK ] Recommended", out)
+        self.assertIn("qwen2.5-coder:7b (compatible)", out)
+        self.assertIn("[INFO] Suitability", out)
+
+    def test_doctor_warns_but_passes_without_a_suitable_model(self) -> None:
+        """Warn, not fail, when no installed model is suitable."""
+        client_class = fake_client()
+        client_class.return_value.tags.return_value = {"models": [{"name": "qwen2.5-coder:7b"}]}
+        code, out = self.run_doctor(client_class)
+        self.assertEqual(code, 0)
+        self.assertIn("[WARN] Recommended", out)
+        self.assertIn("No installed model is suitable", out)
+        self.assertIn("[WARN] Suitability", out)
+        self.assertNotIn("(compatible)", out)
+
+    def test_doctor_recommends_when_configured_model_is_missing(self) -> None:
+        """Still show a recommendation when the configured model is absent."""
+        code, out = self.run_doctor(fake_client(models=("deepseek-coder:6.7b",)))
+        self.assertEqual(code, 1)  # the configured model itself is missing
+        self.assertIn("Recommended", out)
+        self.assertIn("deepseek-coder:6.7b", out)
+
+    def test_doctor_reports_stopped_ollama(self) -> None:
+        """Explain that installed Ollama is not running."""
+        code, out = self.run_doctor(fake_client(version=httpx.ConnectError("refused")))
+        self.assertEqual(code, 1)
+        self.assertIn("installed but not running", out)
+
+    def test_doctor_reports_missing_ollama(self) -> None:
+        """Explain that Ollama is not installed when the CLI is absent."""
+        with mock.patch("coder_ai.models.ollama.find_cli", return_value=None):
+            code, out = self.run_doctor(fake_client(version=httpx.ConnectError("refused")))
+        self.assertEqual(code, 1)
+        self.assertIn("[WARN] Ollama CLI", out)
+        self.assertIn("Ollama was not found on this computer", out)
+
     def test_doctor_command_is_wired(self) -> None:
         """Dispatch `coder doctor` to run_doctor."""
         with mock.patch("coder_ai.setup.doctor.run_doctor", return_value=0) as run:
@@ -295,20 +512,22 @@ class SetupTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def run_setup(self, client_class: mock.Mock) -> tuple[int, str]:
-        """Run setup with a fake Ollama client and capture output."""
+        """Run non-interactive setup with a fake Ollama client and capture output."""
         out = io.StringIO()
-        with mock.patch.object(doctor, "OllamaClient", client_class), contextlib.redirect_stdout(out):
-            code = run_setup(self.config, self.logs, {})
+        with contextlib.redirect_stdout(out):
+            code = run_setup(self.config, self.logs, {}, SetupIO(interactive=False),
+                             client_class.return_value, sample_profile)
         return code, out.getvalue()
 
     def test_setup_creates_config_and_log_directory(self) -> None:
-        """Create the config template and log directory."""
+        """Create the config template and log directory, then report the model."""
         code, out = self.run_setup(fake_client())
         self.assertEqual(code, 0)
         self.assertTrue(self.config.is_file())
         self.assertTrue(self.logs.is_dir())
         self.assertIn("Created config file", out)
-        self.assertIn("Setup complete", out)
+        self.assertIn("Recommended: qwen2.5-coder:7b", out)
+        self.assertIn("interactive terminal", out)
 
     def test_setup_keeps_existing_config(self) -> None:
         """Never overwrite a user's config file."""
@@ -324,10 +543,10 @@ class SetupTests(unittest.TestCase):
         client_class = fake_client(models=())
         code, out = self.run_setup(client_class)
         self.assertEqual(code, 1)
-        self.assertIn("ollama pull qwen2.5-coder:7b", out)
-        self.assertIn("Fix the problems above", out)
+        self.assertIn("No installed model is suitable", out)
+        self.assertIn("Recommended download", out)
         called = {name for name, _, _ in client_class.return_value.method_calls}
-        self.assertEqual(called, {"version", "list_models"})
+        self.assertEqual(called, {"version", "tags"})
 
     def test_setup_command_is_wired(self) -> None:
         """Dispatch `coder setup` to run_setup."""

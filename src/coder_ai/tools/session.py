@@ -1,0 +1,133 @@
+"""One assistant turn with structured Ollama tool calling."""
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+
+from coder_ai.core.ollama_client import OllamaClient
+from coder_ai.tools.calls import parse_tool_calls
+from coder_ai.tools.executor import ToolExecutor, TurnLimits, TurnState
+from coder_ai.tools.registry import ToolRegistry
+from coder_ai.tools.results import ToolResult
+
+SYSTEM_PROMPT = (
+    "You are CODER AI, a local coding assistant. You can call the provided read-only tools "
+    "to inspect the project in the current folder. Paths are relative to the project folder. "
+    "Call tools only through the tool-calling interface, then answer the user plainly."
+)
+
+EVENT_TEXT = "assistant_text"
+EVENT_REQUESTED = "tool_requested"
+EVENT_RUNNING = "tool_running"
+EVENT_RESULT = "tool_result"
+EVENT_STOPPED = "stopped"
+EVENT_ERROR = "error"
+
+
+@dataclass(frozen=True)
+class ToolEvent:
+    """Something the UI should show during a turn."""
+
+    kind: str
+    text: str
+    tool: str | None = None
+    arguments: Any = None
+    result: ToolResult | None = None
+
+
+@dataclass
+class TurnOutcome:
+    """How a turn ended."""
+
+    final_text: str | None = None
+    stop_reason: str | None = None
+    error: str | None = None
+    results: list[ToolResult] = field(default_factory=list)
+    messages: list[dict[str, Any]] = field(default_factory=list)
+
+
+EventCallback = Callable[[ToolEvent], None]
+
+
+class ToolSession:
+    """Drive one model through structured tool calls, within limits."""
+
+    def __init__(self, client: OllamaClient, model: str, registry: ToolRegistry,
+                 executor: ToolExecutor, limits: TurnLimits | None = None) -> None:
+        """Store the Ollama client, model and tool executor."""
+        self.client = client
+        self.model = model
+        self.registry = registry
+        self.executor = executor
+        self.limits = limits or TurnLimits()
+
+    def run_turn(self, prompt: str, on_event: EventCallback,
+                 state: TurnState | None = None, context_text: str = "",
+                 history: list[dict[str, Any]] | None = None) -> TurnOutcome:
+        """Answer one prompt, running structured tool calls the model makes.
+
+        context_text is appended to the system prompt and history goes before the
+        prompt; both come from the context builder and are never parsed for tools.
+        """
+        state = state or TurnState(self.limits)
+        system = SYSTEM_PROMPT + (f"\n\n{context_text}" if context_text else "")
+        messages: list[dict[str, Any]] = [{"role": "system", "content": system},
+                                          *(history or []),
+                                          {"role": "user", "content": prompt}]
+        outcome = TurnOutcome(messages=messages)
+        tools = self.registry.ollama_definitions()
+
+        for _ in range(self.limits.max_tool_calls + 1):
+            if state.cancel.is_set():
+                return self._stop(outcome, "Cancelled by the user.", on_event)
+            try:
+                reply = self.client.chat_once(messages, tools=tools, model=self.model)
+            except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
+                outcome.error = f"Ollama request failed: {error}"
+                on_event(ToolEvent(EVENT_ERROR, outcome.error))
+                return outcome
+
+            content = reply.get("content")
+            text = content.strip() if isinstance(content, str) else ""
+            if text:
+                on_event(ToolEvent(EVENT_TEXT, text))
+            calls, problem = parse_tool_calls(reply)
+            if problem:
+                outcome.error = problem
+                on_event(ToolEvent(EVENT_ERROR, problem))
+                return outcome
+            if not calls:
+                outcome.final_text = text or None
+                return outcome
+
+            messages.append({"role": "assistant", "content": text,
+                             "tool_calls": reply.get("tool_calls")})
+            for call in calls:
+                on_event(ToolEvent(EVENT_REQUESTED, f"Model requested {call.name}",
+                                   tool=call.name if isinstance(call.name, str) else None,
+                                   arguments=call.arguments))
+                result = self.executor.execute(call, state, self._announcer(on_event))
+                outcome.results.append(result)
+                messages.append(result.to_message())
+                on_event(ToolEvent(EVENT_RESULT, result.status, tool=result.tool, result=result))
+                if state.stopped:
+                    reason = state.stop_reason or "Cancelled by the user."
+                    return self._stop(outcome, reason, on_event)
+        return self._stop(outcome, "Stopped: too many tool rounds.", on_event)
+
+    @staticmethod
+    def _announcer(on_event: EventCallback) -> Callable[[str], None]:
+        """Return a callback that reports when a tool actually starts running."""
+        def announce_running(name: str) -> None:
+            """Report that the named tool's handler is starting."""
+            on_event(ToolEvent(EVENT_RUNNING, f"Running {name}", tool=name))
+        return announce_running
+
+    @staticmethod
+    def _stop(outcome: TurnOutcome, reason: str, on_event: EventCallback) -> TurnOutcome:
+        """End the turn with a reason the user can see."""
+        outcome.stop_reason = reason
+        on_event(ToolEvent(EVENT_STOPPED, reason))
+        return outcome

@@ -1,9 +1,11 @@
 """CODER AI interactive terminal application."""
 
 import asyncio
+import json
 import shutil
 import subprocess
 import sys
+import threading
 
 from rich.text import Text
 from textual import work
@@ -12,7 +14,46 @@ from textual.containers import Container, Horizontal
 from textual.widgets import Button, Footer, Header, Input, RichLog, Static
 
 from coder_ai.config.settings import Settings
+from coder_ai.context.limits import ContextOverflow, estimate_tokens
+from coder_ai.context.manager import ContextManager
+from coder_ai.context.report import format_changes, format_project, format_session
 from coder_ai.core.ollama_client import OllamaClient
+from coder_ai.tools.capability import CAP_FAILED, SOURCE_RUNTIME, Capability, model_digest
+from coder_ai.tools.executor import TurnState
+from coder_ai.tools.permissions import ApprovalRequest
+from coder_ai.tools.results import STATUS_REJECTED, STATUS_SUCCESS
+from coder_ai.tools.runtime import ToolRuntime
+from coder_ai.tools.session import (
+    EVENT_ERROR,
+    EVENT_REQUESTED,
+    EVENT_RESULT,
+    EVENT_RUNNING,
+    EVENT_STOPPED,
+    EVENT_TEXT,
+    SYSTEM_PROMPT as TOOL_SYSTEM_PROMPT,
+    ToolEvent,
+    TurnOutcome,
+)
+from coder_ai.ui.approval import ApprovalScreen
+
+RESULT_PREVIEW_CHARS = 300
+# Share of the context window kept free for tool results during a tool turn.
+TOOL_RESULT_RESERVE = 0.25
+TOOL_CONTEXT_HEADER = "Project context gathered read-only by CODER AI:"
+COMMAND_HELP = (
+    ("/project", "show what CODER AI knows about this project"),
+    ("/refresh", "rescan the project now (only changed files are re-read)"),
+    ("/session", "show this conversation's task, notes and storage"),
+    ("/context", "show what the last request included and what did not fit"),
+    ("/new", "start a new conversation (the current one stays saved)"),
+    ("/clear", "erase the current conversation's messages and notes"),
+    ("/task TEXT", "set the active task"),
+    ("/require TEXT", "record a requirement you approved"),
+    ("/decide TEXT", "record a decision"),
+    ("/todo TEXT", "record an open item; /done N removes item N"),
+)
+NOTE_COMMANDS = {"/require": "requirements", "/decide": "decisions", "/todo": "open_items"}
+COMMANDS = frozenset({"/help", "/done", *(item[0].split()[0] for item in COMMAND_HELP)})
 
 
 def clipboard_command(
@@ -37,8 +78,24 @@ def clipboard_command(
     return None
 
 
+class _ApprovalWaiter:
+    """Carry one approval answer from the UI thread to a tool worker thread."""
+
+    def __init__(self) -> None:
+        """Start unanswered; anything but an explicit approval means no."""
+        self.answered = threading.Event()
+        self.approved = False
+
+    def resolve(self, approved: bool | None) -> None:
+        """Record the dialog's answer."""
+        self.approved = approved is True
+        self.answered.set()
+
+
 class CoderApp(App):
     """Provide the interactive CODER AI terminal interface."""
+
+    BINDINGS = [("escape", "stop_tools", "Stop tools")]
 
     TITLE = "CODER AI"
     SUB_TITLE = "Hybrid AI Development System"
@@ -85,6 +142,12 @@ class CoderApp(App):
         align: right middle;
     }
 
+    #context-status {
+        height: auto;
+        padding: 0 1;
+        color: #9ca3af;
+    }
+
     #help {
         height: 2;
         color: #9ca3af;
@@ -96,9 +159,15 @@ class CoderApp(App):
     }
     """
 
-    def __init__(self, settings: Settings | None = None) -> None:
-        """Initialize the local AI client and conversation history."""
+    def __init__(self, settings: Settings | None = None,
+                 tools: ToolRuntime | None = None,
+                 context: ContextManager | None = None) -> None:
+        """Initialize the local AI client, optional project tools, context and history."""
         super().__init__()
+        self.tools = tools
+        self.context = context
+        self.capability: Capability | None = None
+        self._turn: TurnState | None = None
         settings = settings or Settings()
         self.ollama = OllamaClient(
             model=settings.model,
@@ -142,6 +211,13 @@ class CoderApp(App):
                 markup=False,
             )
 
+            if self.context is not None:
+                yield Static(
+                    self.context.status_text(),
+                    id="context-status",
+                    markup=False,
+                )
+
             yield RichLog(
                 id="conversation",
                 highlight=True,
@@ -159,7 +235,8 @@ class CoderApp(App):
                 yield Button("Copy Conversation", id="copy-chat")
 
             yield Static(
-                "Enter: Send Prompt    Ctrl+Q: Exit",
+                "Enter: Send Prompt    /help: Commands    Ctrl+Q: Exit"
+                if self.context is not None else "Enter: Send Prompt    Ctrl+Q: Exit",
                 id="help",
             )
 
@@ -181,14 +258,299 @@ class CoderApp(App):
                 Text("No local model is configured. Run `coder doctor` for help.")
             )
         conversation.write("")
+        if self.context is not None:
+            self.load_context()
+        if self.tools is not None and self.ollama.model:
+            self._announce_tools()
 
         self.query_one("#prompt", Input).focus()
+
+    # Project and conversation context ----------------------------------------
+
+    def _update_context_status(self) -> None:
+        """Show the current context state under the main status line."""
+        if self.context is not None:
+            self.query_one("#context-status", Static).update(self.context.status_text())
+
+    @work(thread=True, exclusive=True, group="context")
+    def load_context(self) -> None:
+        """Resume the saved session and bring the project index up to date."""
+        context = self.context
+        context.load()
+        if not context.available:
+            self.call_from_thread(self._note, f"Project context is off: {context.unavailable_reason} "
+                                              "Conversation memory lasts only until you quit.")
+        elif context.resumed:
+            count = len(context.session.turns)
+            self.call_from_thread(self._note, f"Continuing your previous conversation in this project "
+                                              f"({count} messages). /new starts a fresh one; /help "
+                                              "lists commands.", "cyan")
+        changes = context.ensure_fresh()
+        if context.available and context.index is not None:
+            scope = "complete" if context.index.complete else \
+                "partial: " + ", ".join(context.index.limits_hit)
+            changed = f" {changes.summary()}." if changes is not None and changes.changed \
+                and context.resumed else ""
+            self.call_from_thread(self._note, f"Project context: {context.project_label()}, "
+                                              f"{len(context.index.entries)} files indexed ({scope})."
+                                              f"{changed}", "cyan")
+        if context.save_error:
+            self.call_from_thread(self._note, f"Context could not be saved ({context.save_error}); "
+                                              "it is kept in memory for this run only.")
+        self.call_from_thread(self._update_context_status)
+
+    def _show_block(self, text: str, style: str = "cyan") -> None:
+        """Write a multi-line command result."""
+        conversation = self.query_one("#conversation", RichLog)
+        conversation.write("")
+        for line in text.splitlines():
+            conversation.write(Text(line, style=style))
+
+    def _command_help(self) -> str:
+        """Return the list of context commands."""
+        width = max(len(name) for name, _ in COMMAND_HELP)
+        return "\n".join(["Commands:"] + [f"  {name:<{width}}  {text}" for name, text in COMMAND_HELP])
+
+    def handle_command(self, text: str) -> None:
+        """Run a context command typed into the prompt."""
+        command, _, argument = text.partition(" ")
+        command = command.lower()
+        argument = argument.strip()
+        context = self.context
+        if command == "/help":
+            self._show_block(self._command_help())
+        elif command == "/project":
+            self._show_block(format_project(context))
+        elif command == "/refresh":
+            self._note("Refreshing project context...", "dim")
+            self.refresh_context()
+        elif command == "/session":
+            self._show_block(format_session(context))
+        elif command == "/context":
+            self._show_block(self._last_context_text())
+        elif command == "/new":
+            context.new_session()
+            self._note("Started a new conversation. Earlier messages are no longer sent to the "
+                       "model; the previous conversation stays saved.", "cyan")
+        elif command == "/clear":
+            context.clear_session()
+            self.query_one("#conversation", RichLog).clear()
+            self.conversation_history.clear()
+            self.last_answer = ""
+            self._note("Cleared this conversation's messages, task and notes.", "cyan")
+        elif command == "/task":
+            if argument:
+                context.set_task(argument)
+                self._note(f"Active task: {context.session.task}", "cyan")
+            else:
+                task = context.session.task
+                self._note(f"Active task: {task} ({context.session.task_source})" if task
+                           else "No active task. Use /task TEXT to set one.", "cyan")
+        elif command in NOTE_COMMANDS:
+            if not argument:
+                self._note(f"Usage: {command} TEXT")
+            else:
+                context.add_note(NOTE_COMMANDS[command], argument)
+                self._note(f"Recorded: {argument}", "cyan")
+        elif command == "/done":
+            removed = context.remove_note("open_items", int(argument)) if argument.isdigit() else None
+            self._note(f"Done: {removed}" if removed else "Usage: /done N, where N is an open item "
+                       "number from /session.", "cyan" if removed else "yellow")
+        self._update_context_status()
+
+    def _last_context_text(self) -> str:
+        """Describe what the last request sent to the model."""
+        context = self.context
+        built = context.last_built
+        window = context.last_window
+        if built is None:
+            return "No request has been sent yet in this run."
+        lines = [f"Last request: {built.summary()}"]
+        if window is not None:
+            lines.append(f"Window: {window.detail}")
+        lines.append("Included: " + ("; ".join(built.included) or "only your message"))
+        return "\n".join(lines)
+
+    @work(thread=True, exclusive=True, group="context")
+    def refresh_context(self) -> None:
+        """Rescan the project in the background and report the changes."""
+        changes = self.context.refresh()
+        self.call_from_thread(self._show_block, format_changes(changes))
+        self.call_from_thread(self._update_context_status)
+
+    def _context_notice(self) -> None:
+        """Mention context that did not fit in the last request."""
+        built = self.context.last_built if self.context is not None else None
+        if built is not None and built.omitted:
+            self._note("Context did not fit: " + "; ".join(built.omitted) + ". /context for details.",
+                       "dim")
+        self._update_context_status()
+
+    # Project tools ------------------------------------------------------------
+
+    def _note(self, text: str, style: str = "yellow") -> None:
+        """Write a system notice to the conversation."""
+        self.query_one("#conversation", RichLog).write(Text(text, style=style))
+
+    def _announce_tools(self) -> None:
+        """Explain whether tools are available, verifying first if unknown."""
+        if self.tools.workspace is None:
+            self._note(f"Project tools are disabled: {self.tools.unavailable_reason}")
+            return
+        self._note(f"Checking whether {self.ollama.model} can use project tools...")
+        self.check_tool_capability(self.ollama.model)
+
+    @work(thread=True, exclusive=True, group="capability")
+    def check_tool_capability(self, model: str) -> None:
+        """Use a saved result for this exact model build, or test it, in the background."""
+        digest = model_digest(self.ollama, model)
+        capability = self.tools.gate.known(model, digest)
+        if capability is None and digest is None:
+            capability = Capability(model, CAP_FAILED, SOURCE_RUNTIME,
+                                    "Ollama did not list this model, so it could not be tested.")
+        elif capability is None:
+            self.call_from_thread(self._note, "Testing structured tool calling with 3 harmless "
+                                              "prompts (nothing is executed)...")
+            capability = self.tools.gate.verify(self.ollama, model, digest)
+        self.call_from_thread(self._capability_ready, capability)
+
+    def _capability_ready(self, capability: Capability) -> None:
+        """Show the verification result for the active model."""
+        if capability.model == self.ollama.model:
+            self.capability = capability
+            self._note(capability.notice())
+
+    def tools_active(self) -> bool:
+        """Return True only when the workspace is valid and tool calling is verified."""
+        return (self.tools is not None and self.tools.workspace is not None
+                and self.capability is not None and self.capability.enabled
+                and self.capability.model == self.ollama.model)
+
+    @work(thread=True, exclusive=True, group="tools")
+    def run_tool_turn(self, prompt: str) -> None:
+        """Answer a prompt with structured tool calls, in a worker thread."""
+        session = self.tools.session(self.ollama, self.ollama.model, self._approve_from_thread)
+        context_text, history = "", None
+        if self.context is not None:
+            definitions = json.dumps(self.tools.registry.ollama_definitions())
+            try:
+                built = self.context.prepare(
+                    prompt, self.ollama, self.ollama.model, base_system=TOOL_CONTEXT_HEADER,
+                    reserved_tokens=estimate_tokens(TOOL_SYSTEM_PROMPT + definitions),
+                    reserved_fraction=TOOL_RESULT_RESERVE)
+            except ContextOverflow as error:
+                self.call_from_thread(self._turn_finished, TurnOutcome(error=str(error)))
+                self.call_from_thread(self._note, str(error), "bold red")
+                return
+            context_text, history = built.system_text, built.history
+        state = TurnState(self.tools.limits)
+        self._turn = state
+        outcome = session.run_turn(prompt, self._post_event, state, context_text, history)
+        session.executor.close()
+        if self.context is not None and outcome.final_text:
+            self.context.record_exchange(prompt, outcome.final_text)
+        self.call_from_thread(self._turn_finished, outcome)
+
+    def _post_event(self, event: ToolEvent) -> None:
+        """Forward a tool event from the worker thread to the UI thread."""
+        self.call_from_thread(self._show_event, event)
+
+    def _approve_from_thread(self, request: ApprovalRequest) -> bool:
+        """Show the approval dialog and wait for an explicit answer."""
+        waiter = _ApprovalWaiter()
+        self.call_from_thread(self.push_screen, ApprovalScreen(request), waiter.resolve)
+        while not waiter.answered.wait(0.1):
+            if self._turn is not None and self._turn.cancel.is_set():
+                self.call_from_thread(self._close_approval)
+                return False
+        label = "Approved by you" if waiter.approved else "Rejected by you"
+        self._post_event(ToolEvent(EVENT_RESULT, label, tool=request.tool))
+        return waiter.approved
+
+    def _close_approval(self) -> None:
+        """Close an open approval dialog after the turn was cancelled."""
+        if isinstance(self.screen, ApprovalScreen):
+            self.screen.dismiss(False)
+
+    def _show_event(self, event: ToolEvent) -> None:
+        """Display one tool event, keeping each kind visually distinct."""
+        conversation = self.query_one("#conversation", RichLog)
+        if event.kind == EVENT_TEXT:
+            conversation.write(Text(f"{self.model_label}:", style="bold green"))
+            conversation.write(Text(event.text))
+        elif event.kind == EVENT_REQUESTED:
+            arguments = json.dumps(event.arguments, ensure_ascii=False, default=str)
+            conversation.write(Text(f"Tool requested: {event.tool or '(invalid)'} {arguments}",
+                                    style="magenta"))
+        elif event.kind == EVENT_RUNNING:
+            conversation.write(Text(f"Running {event.tool}...", style="dim"))
+        elif event.kind == EVENT_RESULT and event.result is None:
+            style = "bold green" if event.text.startswith("Approved") else "bold red"
+            conversation.write(Text(f"{event.text}: {event.tool}", style=style))
+        elif event.kind == EVENT_RESULT:
+            self._show_result(conversation, event)
+        elif event.kind == EVENT_STOPPED:
+            conversation.write(Text(f"Stopped: {event.text}", style="bold yellow"))
+        elif event.kind == EVENT_ERROR:
+            conversation.write(Text(f"Tool error: {event.text}", style="bold red"))
+
+    def _show_result(self, conversation: RichLog, event: ToolEvent) -> None:
+        """Display a tool result or failure with a short preview."""
+        result = event.result
+        if result.status == STATUS_SUCCESS:
+            preview = json.dumps(result.content, ensure_ascii=False, default=str)
+            if len(preview) > RESULT_PREVIEW_CHARS:
+                preview = preview[:RESULT_PREVIEW_CHARS] + "..."
+            conversation.write(Text(f"Tool result ({result.tool}, {result.duration_seconds}s): "
+                                    f"{preview}", style="cyan"))
+        elif result.status == STATUS_REJECTED:
+            conversation.write(Text(f"Not run ({result.tool}): {result.error}", style="red"))
+        else:
+            conversation.write(Text(f"Tool {result.status} ({result.tool}): {result.error}",
+                                    style="red"))
+        self.conversation_history.append(f"Tool {result.tool}: {result.status}")
+        if self.context is not None:
+            path = result.content.get("path") if isinstance(result.content, dict) else None
+            summary = result.error or f"returned {len(json.dumps(result.content, default=str))} characters"
+            self.context.record_tool_result(result.tool, result.status, summary,
+                                            path if isinstance(path, str) else None)
+
+    def _turn_finished(self, outcome: TurnOutcome) -> None:
+        """Record the final answer and re-enable the prompt."""
+        self._turn = None
+        if outcome.final_text:
+            self.last_answer = outcome.final_text
+            self.conversation_history.append(f"{self.model_label}:\n{outcome.final_text}")
+        state = "connection error, check Ollama" if outcome.error and "Ollama" in outcome.error \
+            else "connected"
+        self.query_one("#status", Static).update(self.status_line(state))
+        if self.context is not None:
+            self._context_notice()
+        prompt_input = self.query_one("#prompt", Input)
+        prompt_input.disabled = False
+        prompt_input.focus()
+
+    def action_stop_tools(self) -> None:
+        """Stop the running tool turn after the current step."""
+        if self._turn is not None and not self._turn.cancel.is_set():
+            self._turn.cancel.set()
+            self._note("Stopping after the current step...")
+
+    def on_unmount(self) -> None:
+        """Cancel any running turn so worker threads can finish."""
+        if self._turn is not None:
+            self._turn.cancel.set()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         """Send a submitted prompt to the local AI."""
         prompt = event.value.strip()
 
         if not prompt:
+            return
+
+        if self.context is not None and prompt.split()[0].lower() in COMMANDS:
+            event.input.clear()
+            self.handle_command(prompt)
             return
 
         conversation = self.query_one("#conversation", RichLog)
@@ -213,7 +575,10 @@ class CoderApp(App):
             self.status_line("thinking...")
         )
 
-        self.ask_ollama(prompt)
+        if self.tools_active():
+            self.run_tool_turn(prompt)
+        else:
+            self.ask_ollama(prompt)
 
     @work
     async def ask_ollama(self, prompt: str) -> None:
@@ -221,10 +586,15 @@ class CoderApp(App):
         conversation = self.query_one("#conversation", RichLog)
 
         try:
-            response = await asyncio.to_thread(
-                self.ollama.chat,
-                prompt,
-            )
+            if self.context is None:
+                response = await asyncio.to_thread(
+                    self.ollama.chat,
+                    prompt,
+                )
+            else:
+                response = await self._ask_with_context(prompt)
+                if response is None:
+                    return
 
             self.last_answer = response
             self.conversation_history.append(f"{self.model_label}:\n{response}")
@@ -235,6 +605,8 @@ class CoderApp(App):
             self.query_one("#status", Static).update(
                 self.status_line("connected")
             )
+            if self.context is not None:
+                self._context_notice()
 
         except Exception as error:
             conversation.write("[bold red]Connection Error:[/bold red]")
@@ -248,6 +620,21 @@ class CoderApp(App):
             prompt_input = self.query_one("#prompt", Input)
             prompt_input.disabled = False
             prompt_input.focus()
+
+    async def _ask_with_context(self, prompt: str) -> str | None:
+        """Send the prompt with project context and memory; None if it could not fit."""
+        try:
+            built = await asyncio.to_thread(self.context.prepare, prompt, self.ollama,
+                                            self.ollama.model)
+        except ContextOverflow as error:
+            self._note(str(error), "bold red")
+            self.query_one("#status", Static).update(self.status_line())
+            return None
+        reply = await asyncio.to_thread(self.ollama.chat_once, built.messages)
+        content = reply.get("content")
+        response = content if isinstance(content, str) else ""
+        await asyncio.to_thread(self.context.record_exchange, prompt, response)
+        return response
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         """Handle clipboard actions for answers and conversations."""

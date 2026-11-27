@@ -1,39 +1,37 @@
-"""Create CODER AI's user directories and default configuration."""
+"""Entry point for `coder setup`: prepare folders, then run the guided wizard."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from coder_ai.config.settings import config_path, log_dir, write_default_config
-from coder_ai.setup.doctor import run_doctor
+from coder_ai.core.ollama_client import OllamaClient
+from coder_ai.hardware import detect_hardware
+from coder_ai.hardware.models import HardwareProfile
+from coder_ai.setup.wizard import EXIT_INCOMPLETE, SetupIO, run_wizard
 
 
 def run_setup(
     path: Path | None = None,
     logs: Path | None = None,
     environ: Mapping[str, str] | None = None,
+    io: SetupIO | None = None,
+    client: OllamaClient | None = None,
+    detect: Callable[[], HardwareProfile] = detect_hardware,
 ) -> int:
-    """Create config and log directories, then report environment checks."""
+    """Create CODER AI's folders, then guide the user through model setup."""
     path = config_path() if path is None else path
     logs = log_dir() if logs is None else logs
+    io = SetupIO() if io is None else io
 
+    io.say("CODER AI setup")
     try:
         if write_default_config(path):
-            print(f"Created config file: {path}")
+            io.say(f"  Created config file: {path}")
         else:
-            print(f"Kept existing config file (not modified): {path}")
+            io.say(f"  Kept existing config file (not modified): {path}")
         logs.mkdir(parents=True, exist_ok=True)
-        print(f"Log directory: {logs}")
     except OSError as error:
-        print(f"Setup failed: {error}")
-        return 1
+        io.say(f"  Setup failed: {error}")
+        return EXIT_INCOMPLETE
 
-    print()
-    print("Checking your environment...")
-    print()
-    status = run_doctor(path, environ)
-    print()
-    if status:
-        print("Setup files are ready. Fix the problems above, then run `coder`.")
-    else:
-        print("Setup complete. Run `coder` to start.")
-    return status
+    return run_wizard(io, path, environ, client, detect)

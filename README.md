@@ -16,16 +16,20 @@ CODER AI is an interactive terminal application, built with [Textual](https://te
 - Copy the last answer or the whole conversation to the clipboard
 - `coder` and `coder-ai` commands, plus `--version` and `--help`
 - `coder doctor`: checks Python, configuration, Ollama connectivity and installed models
-- `coder setup`: creates the config and log directories and checks your environment
+- `coder setup`: guided first-time setup that checks your computer and Ollama, picks a suitable model, downloads one only with your consent, verifies it and activates it
 - `coder hardware`: read-only profile of OS, CPU, memory, GPU and model storage, with `--json` output
+- `coder models`: detects the Ollama CLI and service and lists installed models with their metadata, with `--json` output
+- `coder models compatibility` / `coder models recommend`: rates installed models against the detected hardware and recommends the most suitable one (read-only)
+- `coder models test-tools`: tests whether installed models make genuine structured tool calls; `coder models recommend --tools` recommends a model that passed
+- Project context: CODER AI scans the project folder read-only, detects its type, languages, frameworks and layout, and adds the most relevant files to each request (`coder context`, `/project`)
+- Conversation memory per project: earlier messages, the active task, requirements, decisions and open items are saved locally and resumed next time (`/session`, `/new`, `/clear`)
+- Context budget: requests are fitted to the model's real context window, and the UI says what did not fit
 - Configurable Ollama host and model, stored outside the repository
 
 ### Planned
 
-- Model recommendations based on the detected hardware
 - Model selector and live provider status in the UI
-- Conversation context across turns and streaming responses
-- Guided first-run setup, including model installation with your permission
+- Streaming responses
 - Project-aware agents: inspection, planning, coding, testing and review
 - Safety layer: project-only file access, approval before writes, deletions and risky commands
 - Optional external providers through explicit configuration
@@ -57,24 +61,67 @@ This installs the `coder` and `coder-ai` commands into the virtual environment.
 ## Usage
 
 ```bash
-coder setup      # create config and log directories, then check the environment
+coder setup      # guided setup: choose, download (with consent), verify and activate a model
 coder doctor     # diagnose Python, config, Ollama connectivity and models
 coder hardware   # show this computer's hardware profile (add --json for JSON)
+coder models     # show Ollama's status and installed models
+coder models list [--json]   # list installed models only, or as JSON
+coder models compatibility [--json]   # rate installed models for this hardware
+coder models recommend [--json]       # show the most suitable installed model
+coder models recommend --tools       # best model for project tools (tested ones only)
+coder models test-tools [MODEL|--all]  # test for genuine structured tool calls
+coder context [show]   # what CODER AI knows about the current project (add --json)
+coder context refresh  # rescan the project; only changed files are re-read
+coder context find "where is the config loaded"  # which files a request would retrieve
+coder context session  # this project's current conversation
+coder context clear [--sessions]  # delete the saved index (and conversations)
 coder            # open the interactive terminal (coder-ai does the same)
 coder --version
 coder --help
 ```
 
-In the terminal, type a request and press **Enter**. Press **Ctrl+Q** to exit.
+In the terminal, type a request and press **Enter**. Press **Ctrl+Q** to exit. Type `/help` for the context commands described in [Project and conversation context](#project-and-conversation-context).
 
 Without installing, you can also run `python coder.py` or `PYTHONPATH=src python -m coder_ai` from the repository root, as long as the dependencies are installed.
+
+## First-time setup
+
+After installing CODER AI and [Ollama](https://ollama.com/download), run:
+
+```bash
+coder setup
+```
+
+Setup walks through six steps and changes nothing without asking:
+
+1. **Checking this computer:** operating system, CPU, memory, GPU (VRAM or unified memory), free storage.
+2. **Checking Ollama:** whether the CLI is installed and the service is running. If Ollama is missing or stopped, setup explains what to do and lets you check again. It never installs or starts Ollama, and never changes the configured host.
+3. **Looking at installed models:** every installed model is rated for this hardware.
+4. **Choosing a model:** if an installed model is suitable, it is recommended, so nothing needs to be downloaded. Otherwise setup recommends a download from a small list of known coding models (the Qwen2.5-Coder family) that fit the hardware. Press Enter to accept the recommendation, `m` to choose another suitable model, or `q` to quit. Unsupported and not-recommended models are never offered. If you have already configured a different suitable model, it stays the default choice.
+5. **Getting the model ready:** for a download, setup first shows the model, its approximate download size, your free storage before and after, and its compatibility, then asks `Download ...? [y/N]`. Pressing Enter means no. If less than 2 GB would remain, or free storage is unknown, you must type `yes` in full; if the model cannot fit, setup refuses. The download runs through your local Ollama with progress shown. Setup then verifies the model separately at each stage: Ollama lists it, its metadata can be read, it is re-rated with its real metadata, a short local test prompt succeeds (with the response time shown), and, if Ollama reports tool support, a harmless test tool call is tried. The tool is never executed. The tool result is reported as `verified` (a structured call), `text only` (the call was written as plain text), `not observed`, `not tested` or `failed`. Metadata alone never counts as proof of tool calling.
+6. **Activating:** only a model that passed verification can be activated. If it differs from your current model, setup asks before changing it (Enter means no), then writes only the `model` line of your config file, keeping your other settings and comments. The write is atomic, so a failure leaves the previous file intact.
+
+Afterwards, run `coder doctor` to see everything, including when the model was last verified.
+
+**If something goes wrong,** nothing is activated, and your last working configuration stays as it was. A failed or interrupted download is never retried with another model, and nothing is deleted. Ollama may keep a partial download and resume it next time. Ctrl+C stops setup safely at any point. In a non-interactive terminal, setup only reports its recommendation and never downloads or activates anything.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | A verified model is active |
+| 1 | Setup did not finish (Ollama unavailable, declined, failed verification, or quit) |
+| 2 | The config file is invalid; setup does not change it |
+| 130 | Cancelled with Ctrl+C |
+
+Setup records the last successful verification in `setup-state.json` next to the config file: model name, time, classification, test response time, tool-check result and Ollama version. It stores no secrets or hardware identifiers.
+
+Recommendations and download sizes are estimates. They do not guarantee that a model will run well on your computer.
 
 ## Ollama setup
 
 1. Install Ollama from <https://ollama.com/download> (on macOS, `brew install ollama` also works).
 2. Start it: open the Ollama app, or run `ollama serve`.
 3. Pull a model: `ollama pull qwen2.5-coder:7b`.
-4. Run `coder doctor` to confirm that CODER AI can reach Ollama and find the model.
+4. Run `coder doctor` or `coder models` to confirm that CODER AI can reach Ollama and find the model.
 
 CODER AI never downloads models by itself.
 
@@ -102,6 +149,14 @@ Settings are applied in this order, later ones winning:
 4. The `CODER_AI_OLLAMA_HOST` and `CODER_AI_MODEL` environment variables
 
 Hosts can be written as `host`, `host:port` or a full URL. `coder setup` never overwrites an existing config file. Do not store API keys or other secrets in the config file.
+
+An optional `[context]` table limits how much context CODER AI sends (see [Context window and budget](#context-window-and-budget)):
+
+```toml
+[context]
+# max_tokens = 4096        # never use more than this many tokens per request
+# response_tokens = 1024   # tokens kept free for the model's answer
+```
 
 ## Hardware detection
 
@@ -133,6 +188,256 @@ Detection is read-only. It runs only standard system tools with timeouts, needs 
 
 On Apple Silicon, the GPU uses **unified memory** shared with the CPU, so it is reported as unified memory, never as dedicated VRAM. Model storage is measured where Ollama keeps models: `OLLAMA_MODELS` if set, otherwise `~/.ollama/models` (or `/usr/share/ollama/.ollama/models` for the Linux service install).
 
+## Ollama detection and installed models
+
+`coder models` checks your existing Ollama setup and lists the models it already has. It never installs, starts, stops or updates Ollama, and never downloads, deletes or changes models.
+
+```text
+$ coder models
+Ollama CLI      installed (/opt/homebrew/bin/ollama, version 0.40.18)
+Ollama service  running (Ollama 0.40.18)
+Endpoint        http://localhost:11434 (local, from default)
+Models          1 installed
+
+NAME              FAMILY  PARAMS  QUANT   SIZE    MAX CONTEXT  CAPABILITIES
+qwen2.5-coder:7b  qwen2   7.6B    Q4_K_M  4.7 GB  32768        completion, tools, insert
+```
+
+**Installation and service are checked separately.** The CLI is looked for on `PATH` and in standard install locations, and its version comes from `ollama --version`. The service is checked by calling `/api/version` on the configured endpoint, using the same settings precedence as the rest of CODER AI. The configured host is never changed. A port that answers is not treated as an Ollama installation, and an unreachable API does not mean the CLI is missing.
+
+| State | Meaning | `coder models` exit code |
+|---|---|---|
+| ready | The endpoint answered `/api/version` like Ollama | 0 |
+| stopped | The CLI is installed, but nothing answers on the local endpoint | 1 |
+| not_installed | No CLI found and nothing answers on the local endpoint | 1 |
+| unreachable | Timeout, or a remote endpoint that cannot be reached | 1 |
+| misconfigured | The endpoint answers but not like Ollama | 1 |
+| invalid config | The configured host is not a valid URL | 2 |
+
+**Model metadata** comes from Ollama's `/api/tags` (name, digest, size, modification time, format, family, parameter size, quantization) and `/api/show` (architecture, parameter count, maximum context length, embedding length, capabilities such as `completion`, `tools`, `insert` and `vision`). Each model's `sources` map in the JSON output records whether a value was reported by `tags`, by `show`, or `inferred` by CODER AI (for example, a missing tag treated as `latest`). Values Ollama does not report are `null` (shown as `-`). If one model cannot be inspected, the others are still listed, and the error is reported.
+
+`coder models list --json` prints the full inventory (`schema_version: 1`) for scripts and future tools. `coder doctor` also reports the CLI version and the configured model's capabilities.
+
+**Local-first:** CODER AI talks only to the configured Ollama endpoint (local by default) and only reads from it: `/api/version`, `/api/tags` and `/api/show`. It contacts no other service and sends no project files or code. Models marked as Ollama Cloud models are flagged `(cloud)`.
+
+## Model compatibility and recommendation
+
+`coder models compatibility` rates every installed model against the detected hardware, and `coder models recommend` picks the most suitable one for CODER AI. Both are read-only: they never download, delete or switch models, and never change CODER AI's configured model.
+
+```text
+$ coder models compatibility
+MODEL             CLASSIFICATION  TOOLS  MEMORY (NEED / BUDGET)  MAIN REASON
+qwen2.5-coder:7b  compatible      yes    5.3 / 10.4 GiB (GPU)    Runs comfortably on this hardware and supports agentic coding.
+
+$ coder models recommend
+Recommended model  qwen2.5-coder:7b
+Classification     compatible (confidence: high)
+Memory             5.3 / 10.4 GiB (GPU)
+
+Why:
+  - Needs about 5.3 GiB of a 10.4 GiB budget (about 65% of 16.0 GiB unified memory usable by the GPU).
+  - Ollama reports tool-calling support (structured calls are verified separately).
+  - Coding-specialized model (inferred from its name).
+```
+
+### Classifications
+
+| Classification | Meaning |
+|---|---|
+| `compatible` | Fits comfortably with GPU acceleration, reports tool calling, and all essential metadata is known |
+| `compatible_with_limitations` | Usable, but with a disclosed drawback: CPU-only or partial GPU execution, tight memory, no or unknown tool calling, estimated size, unknown context, short context, a very small model, or aggressive (Q2/Q3) quantization |
+| `not_recommended` | Exceeds the planning budget (expect swapping or very slow output), or its memory need cannot be estimated from the metadata |
+| `unsupported` | Needs more memory than the computer has, cannot generate text (for example, an embedding model), or is an Ollama Cloud model |
+
+Every assessment lists its reasons, limitations, unknown information, the hardware facts and model metadata it used, the memory estimate, and a confidence level (`high`, `medium` or `low`). Missing information never makes a result better: unknown capabilities, size or context keep a model out of `compatible`.
+
+### How hardware affects the result
+
+The memory a model needs is estimated as **weights + KV cache + runtime allowance**:
+
+- **Weights:** the model size reported by Ollama, or, if that is missing, parameter count × approximate bits per weight for the quantization.
+- **KV cache:** computed from the model's layers and attention heads for an 8,192-token planning context (capped at the model's maximum). This is a planning figure, not Ollama's actual runtime context, which is configurable and usually smaller than the trained maximum. If the architecture is not reported, a rough allowance is used and disclosed.
+- **Runtime allowance:** the larger of 512 MiB or 10% of the weights.
+
+The memory budget depends on the hardware:
+
+- **Apple Silicon:** about 65% of unified memory, approximating how much macOS lets the GPU use. Unified memory is never treated as separate VRAM.
+- **Dedicated GPU with known VRAM:** 90% of VRAM. Models that do not fit spill into system memory and are marked as partial GPU execution.
+- **Integrated GPU without VRAM, no GPU, or unknown GPU:** CPU execution from system memory.
+- **System memory** always keeps the larger of 4 GiB or 25% for the OS and other apps.
+
+The current free-memory estimate is shown as advice only, because it changes from moment to moment. It never changes the classification.
+
+### Ranking
+
+Suitable models (`compatible` or `compatible_with_limitations`) are ranked by, in order: classification, tool support, GPU execution, coding specialization (inferred from the model name), confidence, memory headroom, then parameter count, then name. A larger model wins only when everything else is equal. Models are never recommended for being the largest or newest.
+
+`coder models recommend` exits with 0 when it finds a suitable model, 3 when none is suitable, 1 when Ollama is unavailable and 2 for an invalid configuration. `coder doctor` shows the recommended model and the configured model's suitability as information or warnings; a missing or unsuitable optional model never makes doctor fail.
+
+`coder models compatibility` and `coder models recommend` assess installed models only. The small catalog of downloadable models is used by `coder setup`.
+
+## Project tools (structured tool calling)
+
+When you start `coder` inside a project folder, the model can use a small set of **read-only** tools to inspect that project, but only if your model has been verified to make real structured tool calls.
+
+### Built-in tools (all read-only)
+
+| Tool | What it does |
+|---|---|
+| `list_files` | Lists one folder's entries (symlinks are not followed) |
+| `read_file` | Reads a range of lines from a text file (up to 1 MiB; binary files refused) |
+| `search_files` | Finds lines containing plain text (not a regex) |
+| `get_project_structure` | Shows a depth-limited tree of the project |
+| `get_file_metadata` | Size, type and modification time, without reading content |
+| `get_project_info` | Project type, main project files and common file extensions |
+| `get_git_status` | Branch and changed files, using `git status` read-only |
+
+No tool can create, change or delete files, run commands or use the network yet.
+
+### How a tool call is handled
+
+1. CODER AI sends the tool definitions to your local Ollama through `/api/chat`.
+2. Only calls in the reply's structured `tool_calls` field are considered. **The reply's text is never parsed for tool calls.** JSON, code blocks, `<tool_call>` tags or instructions such as "run this command" in the text are only displayed. This is deliberate: text can't be reliably separated from code, quotes or examples, so treating it as a command would let any output trigger actions.
+3. Each call goes through one central executor. Unknown tools and invalid or unexpected arguments are rejected before anything runs (the model cannot, for example, add a `permission` argument). The permission level is checked, the tool runs with a timeout, and its output is size-limited.
+4. Results go back to the model as `tool` messages, and the conversation continues until the model answers in plain text or a limit is reached.
+
+### Model capability gate
+
+Tools are enabled only when the active model has **passed the structured tool-call test**. Hardware compatibility does not prove it, and neither does Ollama listing a `tools` capability.
+
+| Status | Meaning | Tools |
+|---|---|---|
+| `verified` | A genuine, schema-valid structured call in **every** test prompt | Enabled |
+| `text_only` | The model wrote a tool call as ordinary text (JSON, Markdown, `<tool_call>` tags) | Disabled |
+| `not_observed` | No call, or calls in only some prompts, which is not reliable | Disabled |
+| `failed` | A real error: Ollama unreachable, model missing, or an invalid structured call | Disabled |
+
+A result applies only to the exact model build it was made for: same name, same Ollama digest and same test protocol. If a model is re-downloaded or changed, or the test protocol changes, it must be tested again. A setup record alone never enables tools. When the UI starts, it uses a current saved result, or runs the test if there is none. When tools are disabled, the UI says why, and ordinary chat works as before.
+
+## Testing models for tool calling
+
+Why it matters: autonomous coding needs the model to call tools through Ollama's structured interface, so CODER AI can validate each call before anything runs. A model that only *writes* tool calls as text cannot be used safely, because CODER AI never executes text.
+
+```bash
+coder models test-tools              # test the active model
+coder models test-tools llama3.1:8b  # test one installed model
+coder models test-tools --all        # test every installed, suitable local model
+coder models test-tools --refresh    # test again even if a result is saved
+coder models recommend --tools       # best installed model for project tools, or what to try
+```
+
+Each test sends three different harmless prompts to the local model through `/api/chat` with a test tool definition. Only a genuine `message.tool_calls` entry with the right tool name and valid arguments counts. Nothing the model returns is executed. Cloud models, embedding models and models the hardware cannot run are never tested. Models other than the active one are unloaded after testing to save memory. Results are saved in `tool-validation.json` next to the config file (model, digest, status, short reason, time, protocol and Ollama version) and reused until the model changes. Add `--json` for machine-readable output.
+
+`coder models recommend --tools` ranks installed models with verified ones first, but never recommends a model the hardware cannot run. It exits with 0 when a verified model is installed and 3 when none is. If nothing is verified, it lists models that fit your hardware which you could download and test. Their tool calling is unknown until then; the list is not a promise that they will pass.
+
+**Switching safely:** run `coder setup`, press `m` and pick a model. Setup shows its size and free storage, asks before downloading, verifies the model (including the tool-call test), and asks before activating it. It warns if the new model did not pass the tool-call test. Your current model stays installed, and CODER AI never deletes models.
+
+With Ollama 0.40.18, `qwen2.5-coder:7b` tests `text_only` here. In 6 of 6 trial prompts it wrote the call as bare JSON. Its chat template asks for `<tool_call>` tags, which it leaves out, so Ollama does not recognise a structured call. CODER AI deliberately does not parse that text, because doing so would let any text output trigger actions.
+
+### Permission levels
+
+| Level | Behaviour |
+|---|---|
+| `read_only` | Runs automatically, inside the project folder only |
+| `write_requires_approval` | Needs your explicit approval (no such tools yet) |
+| `command_requires_approval` | Needs your explicit approval (no such tools yet) |
+| `external_requires_approval` | Needs your explicit approval (no such tools yet) |
+
+The approval dialog shows the tool, permission level, action, target, arguments and expected impact. **Reject** is selected by default, so Enter or Esc rejects. Approving takes a deliberate Tab or click. Destructive actions also require typing `approve` before the Approve button is enabled. Where no person can answer, every protected action is rejected. Permission levels are set in code; the model cannot change them.
+
+### Workspace boundary
+
+- The project folder is the folder `coder` is started in. Your home folder and the filesystem root are refused as too broad.
+- Paths must be relative to the project. Absolute paths, `~` and `..` escapes are rejected, and every path is fully resolved (including symlinks) before it is checked.
+- Symlinks pointing outside the project are refused. Folder walks never follow symlinks.
+- Dependency and tool folders (`.git`, `node_modules`, `.venv*`, `__pycache__`, `dist`, `build` and similar) are skipped.
+- Likely secrets are never read or searched: `.env*`, private keys (`*.pem`, `*.key`, `id_rsa*`, ...), `.netrc`, `.npmrc`, `.pypirc`, `credentials*`, `secrets*`, Terraform state, and anything inside `.git`, `.ssh`, `.aws`, `.gnupg`, `.kube` or `.docker`.
+- `get_git_status` runs git without a shell, non-interactively and with optional locks disabled, so it does not write to the repository.
+
+### Limits per assistant turn
+
+- At most 10 tool calls; every attempt counts, including rejected ones.
+- The turn stops after 3 failed calls in a row.
+- Repeating an identical call is refused and counts as a failure.
+- Each tool has a timeout (10–20 seconds) and an output limit (20,000–60,000 characters).
+- Press **Esc** to stop the turn after the current step.
+
+## Project and conversation context
+
+CODER AI gives the model useful knowledge of your project and of the conversation so far, without sending the whole project. This works with every model, including models whose project tools are disabled (such as `qwen2.5-coder:7b`): CODER AI gathers the context itself and the model only reads it. All of this happens on your machine.
+
+### How a project is discovered
+
+The project is the folder you start `coder` in, with the same boundary as the project tools: your home folder and the filesystem root are refused (chat still works, with memory that is not saved). CODER AI walks the folder read-only and records, for each file, its size, modification time, category (source, test, docs, config, manifest), language, a content hash, the names it defines (functions, classes, routes, hooks) and a one-line summary. It does not keep copies of your files.
+
+From that index and the manifests it detects:
+
+- Project type: Python, JavaScript/TypeScript, Node.js, React, Next.js, PHP, Laravel, WordPress sites, plugins and themes, Rust, Go, Java/Kotlin, Ruby/Rails, C/C++ and Docker. Anything else gets a generic description based on its files.
+- Languages, declared dependencies and frameworks, entry points and scripts, route files, source, test, docs and config locations, the README description, and the git branch and number of changed files (only if git is available).
+
+Every fact is labelled: **found** in a named file, or **inferred** from file names and counts. Anything that could not be determined is listed as unknown. Run `coder context` or type `/project` to see it.
+
+### What is skipped
+
+- Anything listed in `.gitignore` files (root and nested; the common pattern syntax including `!`, `**` and trailing `/`).
+- Dependency, build and tool folders: `.git`, `node_modules`, `vendor`, `.venv*`, `dist`, `build`, `.next`, `coverage`, WordPress core (`wp-admin`, `wp-includes`), `wp-content/uploads` and similar.
+- Likely secrets, which are never read or indexed: the workspace patterns above plus `wp-config.php`, `auth.json`, `.pgpass`, `.my.cnf` and `*.ppk`.
+- Symlinks (never followed) and binary files (images, archives, databases, model weights, or any file containing NUL bytes).
+
+Scans are bounded: at most 5,000 files, 12 folder levels, 256 KiB read per file, 16 MiB read in total and 20 seconds. If a limit is reached, the index is marked **partial** and the limit is named.
+
+### Freshness and refresh
+
+The index is saved and reused. A refresh re-reads only new or changed files (by size and modification time) and reports added, modified, deleted and renamed files (renames are detected by content hash). CODER AI refreshes automatically when the index is more than 5 minutes old, when a file it quotes has changed since the last scan, or on startup. File excerpts are always read from disk at request time, so quoted code is current. Use `/refresh` or `coder context refresh` to rescan now; `--full` re-reads everything.
+
+### What each request contains
+
+For every message, CODER AI builds the request in this order of priority:
+
+1. Your message. It is never cut or dropped; if it alone does not fit, it is not sent and you are told why.
+2. The active task, approved requirements, decisions and open items.
+3. Recent messages of this conversation, newest first.
+4. The project overview.
+5. Excerpts of the most relevant files (about one per 1,300 tokens of context), centred on the lines that match your request, with line numbers and secret-looking values replaced by `[REDACTED]`.
+6. Recent tool results, when tools are in use.
+
+Relevant files are chosen deterministically, without embeddings: words from your message (and, for short follow-ups, the previous one) are matched against file names, folders, defined names and summaries, with rare words weighted more. Files named in your message and files used earlier in the conversation rank higher. `coder context find "..."` shows the ranking and the reasons. When something does not fit, the terminal says so; `/context` shows exactly what the last request contained.
+
+### Context window and budget
+
+CODER AI asks Ollama (`/api/ps`) for the context size it is actually running the model with. Until the model is loaded, that number is unknown, so a conservative 4,096 tokens is assumed and labelled as assumed. The model's trained maximum is never used as the budget, and CODER AI never changes Ollama's context setting. On this machine, Ollama runs `qwen2.5-coder:7b` with 4,096 tokens. `[context] max_tokens` can only lower a reported window; if Ollama reports nothing, it is used as is, so set it no higher than Ollama's own setting. 1,024 tokens (at most a quarter of the window) are kept free for the answer, and tool turns also keep room for tool definitions and results. Token counts are estimated at three characters per token, which overestimates on purpose.
+
+### Conversation memory
+
+Conversations are saved per project as structured records: messages, the active task, requirements, decisions, open items, involved files and tool result summaries. When you open CODER AI in the same folder again, the last conversation continues. The first message becomes the active task unless you set one.
+
+| Command | What it does |
+|---|---|
+| `/help` | List the commands |
+| `/project` | Show the project context |
+| `/refresh` | Rescan the project |
+| `/session` | Show the conversation's task, notes, files and where it is saved |
+| `/context` | Show what the last request included and what did not fit |
+| `/new` | Start a new conversation; the old one stays saved |
+| `/clear` | Erase the current conversation's messages and notes |
+| `/task TEXT` | Set the active task |
+| `/require TEXT`, `/decide TEXT`, `/todo TEXT` | Record a requirement, decision or open item |
+| `/done N` | Remove open item N |
+
+Only these commands are intercepted; other text starting with `/` is sent to the model. Each conversation keeps its latest 200 messages. A status line under the model status shows the project, whether its context is complete and fresh, how many messages the conversation has and whether it is saved, and how much of the window the last request used.
+
+### Storage and privacy
+
+Context is stored in the CODER AI data folder, never in your project:
+
+| Platform | Folder |
+|---|---|
+| macOS | `~/Library/Application Support/coder-ai/context/` |
+| Linux | `~/.local/share/coder-ai/context/` |
+| Windows | `%LOCALAPPDATA%\coder-ai\context\` |
+
+Each project has its own folder, named by a hash of its path, holding the index and its conversations; another project's data is never used. Folders are created owner-only (`0700`) and files are written atomically. Corrupted or unreadable files are reported and ignored, never fatal. Secret-looking values (API keys, tokens, private keys, passwords in assignments and URLs) are redacted before anything is saved. If saving fails, the status line says "not saved" and memory lasts only until you quit. `coder context clear` deletes a project's index; `--sessions` also deletes its conversations (with confirmation); `--all-projects` deletes everything. None of these touch your project files. Nothing is sent anywhere except to your Ollama server.
+
 ## Development
 
 ```bash
@@ -157,7 +462,45 @@ src/coder_ai/
 │   ├── probe.py                   Guarded command, file and registry access
 │   ├── report.py                  Text formatting
 │   └── platforms/                 macos.py, linux.py, windows.py
-└── setup/                         doctor and setup commands
+├── compatibility/                 Hardware-based model assessment and recommendation
+│   ├── memory.py                  Memory need and budget estimates
+│   ├── assess.py                  Classification rules
+│   ├── recommend.py               Ranking and recommendation
+│   ├── schema.py                  Typed assessment structures
+│   └── report.py                  Text formatting
+├── context/                       Project context and conversation memory
+│   ├── scanner.py, ignore.py      Read-only incremental scan and .gitignore matching
+│   ├── files.py, project.py       File summaries and excerpts; project detection
+│   ├── index.py, schema.py        Saved index and typed records
+│   ├── retrieval.py               Deterministic file ranking
+│   ├── limits.py, builder.py      Context window, budget and prompt assembly
+│   ├── memory.py, store.py        Sessions and private local storage
+│   ├── privacy.py                 Secret redaction
+│   ├── manager.py                 Ties it together for the UI and CLI
+│   └── report.py                  Text formatting
+├── tools/                         Structured tool calling
+│   ├── schema.py, registry.py     Tool definitions, validation and registration
+│   ├── executor.py                Central execution, approvals and limits
+│   ├── permissions.py             Permission levels and approval requests
+│   ├── session.py, calls.py       Ollama tool-call loop (structured calls only)
+│   ├── capability.py              Capability gate
+│   ├── validation.py              Structured tool-call test (protocol 2)
+│   ├── validation_store.py        Saved results per model build
+│   ├── readiness.py               Hardware fit plus tool-test results per model
+│   ├── workspace.py               Project boundary, ignored and sensitive files
+│   └── builtin/                   Read-only built-in tools
+├── models/                        Ollama detection and read-only model inventory
+│   ├── ollama.py                  CLI and service/API detection
+│   ├── discovery.py               /api/tags and /api/show parsing
+│   ├── inventory.py               Builds the inventory from settings
+│   ├── catalog.py                 Small list of known downloadable coding models
+│   ├── schema.py                  Typed status and model structures
+│   └── report.py                  Text formatting
+└── setup/                         doctor and guided setup
+    ├── wizard.py                  Setup steps, prompts and activation
+    ├── download.py                Consented download through Ollama
+    ├── verify.py                  Discovery, metadata, inference and tool checks
+    └── state.py                   Last successful setup record
 tests/                             unittest/pytest test suite
 ```
 
@@ -187,9 +530,54 @@ tests/                             unittest/pytest test suite
 - Windows: GPU type is marked unknown except for NVIDIA. Adapter memory comes from the driver's registry entry; for integrated GPUs it is a small reserved amount, not usable shared memory. Core counts need PowerShell.
 - Ollama may be configured with a different `OLLAMA_MODELS` in its own service environment than in your shell; the profile reflects your shell.
 
+### Ollama and model discovery limitations
+
+- Tested against Ollama 0.40.18 on macOS. Older versions may omit fields such as capabilities, which are then shown as unknown.
+- "Max context" is the model's trained maximum reported by Ollama, not the context size Ollama uses at runtime.
+- Models are inspected one at a time (up to 10 seconds each), so very large inventories on slow servers can take a while.
+- Cloud models are identified by Ollama's `remote_*` fields or, failing that, by a `-cloud`/`:cloud` name suffix.
+- Ollama running in a container or as another user is reported as running but with no CLI found.
+
+### Compatibility estimation caveats
+
+- Recommendations are conservative planning estimates. They do not guarantee that a model loads, how fast it runs or how well it codes.
+- The 65% unified-memory share, the OS reserve, the 8,192-token planning context and the bits-per-weight table are approximations chosen to be cautious.
+- Coding specialization is inferred from the model name, and tool support relies entirely on what Ollama reports.
+- Whether Ollama can actually use a particular non-NVIDIA discrete GPU (for example, through ROCm) is not checked.
+- The setup catalog lists only the Qwen2.5-Coder family. Its download sizes and architecture figures are approximate, so catalog models are never rated above `compatible_with_limitations` until they are installed and re-rated with Ollama's real metadata.
+
+### Guided setup limitations
+
+- Downloads are tested with simulated Ollama responses only; no real download was performed during development.
+- The tool-calling check (three harmless prompts, shared with `coder models test-tools`) does not block activation, but a model that does not pass it keeps project tools disabled. For example, `qwen2.5-coder:7b` with Ollama 0.40.18 wrote its tool calls as plain text.
+- Downloads are only offered for a local Ollama endpoint. For a remote Ollama server, pull the model on that server.
+- Setup uses plain terminal prompts rather than the Textual interface.
+
+### Tool-calling limitations
+
+- Only read-only tools exist. Editing files, running commands and multi-step autonomous workflows are planned for later phases; the approval system is in place, but no built-in tool uses it yet.
+- Tools are enabled only for models that pass the structured tool-call test. With the current default model (`qwen2.5-coder:7b`) and Ollama 0.40.18, they are disabled.
+- The tool-call test uses three short prompts. Passing it shows the model can use Ollama's structured interface; it does not guarantee good tool use in longer tasks.
+- Candidate download models in the catalog have not been tested by CODER AI; whether they pass depends on the model and your Ollama version.
+- The tools themselves (`list_files`, `search_files`) skip a fixed list of folders and do not read `.gitignore`; the project context scan does.
+- A tool that times out cannot be forcibly stopped. Its result is discarded, which is harmless for the current read-only tools.
+- Sensitive-file detection uses name patterns. A secret stored under an ordinary file name can still be read if it is inside the project.
+
+### Context limitations
+
+- Retrieval is keyword-based: it matches names, defined symbols and summaries, not meaning. A question that uses none of the code's words may get no file excerpts, and the model then only sees the project overview.
+- Symbols are found with simple per-language line patterns, not a parser, so some definitions are missed.
+- Token counts are estimates (three characters per token), not the model's tokenizer.
+- Until the model is loaded, the runtime context window is unknown and 4,096 tokens is assumed.
+- Older messages are dropped when the window is full; they are not summarized.
+- The active task, requirements and decisions are recorded only when you set them (or from your first message); CODER AI does not extract them from the conversation.
+- Secret redaction uses patterns. A secret in an unusual format inside an ordinary file can still reach the local model, though never another service.
+- Project identity is the folder path: moving a project starts a fresh context.
+- Answers come from the local model, which can still misread the context it is given.
+
 ## Privacy
 
-By default, CODER AI talks only to the Ollama server on your own machine. If you point it at another host, `coder doctor` warns you that prompts will travel over the network.
+By default, CODER AI talks only to the Ollama server on your own machine. If you point it at another host, `coder doctor` warns you that prompts will travel over the network, and that includes the project context and conversation memory added to each request. Project context and conversations are stored only in the local data folder described in [Storage and privacy](#storage-and-privacy).
 
 ## License
 
