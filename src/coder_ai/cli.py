@@ -107,6 +107,55 @@ def build_parser() -> argparse.ArgumentParser:
     clear.add_argument("--all-projects", action="store_true",
                        help="delete saved context and conversations for every project")
     clear.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+
+    plan = commands.add_parser(
+        "plan",
+        help="plan a development request as reviewable tasks and track their progress",
+        description="Plans are written by your local Ollama model from the project context and "
+                    "checked by CODER AI. Planning never edits files, runs commands or tests, or "
+                    "contacts anything but Ollama. A plan stays a draft until you approve it, and "
+                    "only you change task states.",
+        epilog="Without an action, shows the active plan's status. In the terminal, type "
+               "/plan help for the same actions.",
+    )
+    plan_actions = plan.add_subparsers(dest="plan_action", metavar="ACTION")
+    create = plan_actions.add_parser("create", help="plan a request with the local model (a draft)")
+    create.add_argument("request", help="what you want to build or change")
+    plan_show = plan_actions.add_parser("show", help="show the active plan, or a saved one, in full")
+    plan_show.add_argument("plan_id", nargs="?", help="a saved plan ID from `coder plan list`")
+    plan_list = plan_actions.add_parser("list", help="list this project's saved plans")
+    plan_validate = plan_actions.add_parser("validate", help="check the active plan (exit 1 if invalid)")
+    approve = plan_actions.add_parser("approve", help="approve the active draft after reviewing it")
+    approve.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    reject = plan_actions.add_parser("reject", help="reject the draft, or cancel an approved plan")
+    reject.add_argument("--reason", default="", help="why, kept in the plan's history")
+    plan_status = plan_actions.add_parser("status", help="show progress and the next task")
+    plan_next = plan_actions.add_parser("next", help="show the next recommended task")
+    replan = plan_actions.add_parser("replan", help="revise the plan for a change (finished work is kept)")
+    replan.add_argument("change", help="what should change, for example 'also export to JSON'")
+    answer = plan_actions.add_parser("answer", help="answer one of the plan's questions")
+    answer.add_argument("number", type=int, help="the question number")
+    answer.add_argument("text", help="your answer")
+    plan_actions.add_parser("retry", help="plan the active draft's request again")
+    task = plan_actions.add_parser("task", help="change a task's status yourself")
+    task.add_argument("action", choices=("start", "done", "fail", "block", "unblock", "pause",
+                                         "reopen", "cancel"))
+    task.add_argument("task_id", help="a task ID such as T2")
+    task.add_argument("note", nargs="?", default="", help="a note (required for fail and block)")
+    priority = plan_actions.add_parser("priority", help="change a task's priority")
+    priority.add_argument("task_id")
+    priority.add_argument("level", choices=("high", "medium", "low"))
+    remove = plan_actions.add_parser("remove", help="remove a task from a draft")
+    remove.add_argument("task_id")
+    require = plan_actions.add_parser("require", help="add a requirement (then replan)")
+    require.add_argument("text")
+    use = plan_actions.add_parser("use", help="make a saved plan the active one")
+    use.add_argument("plan_id")
+    plan_actions.add_parser("export", help="print the active plan as JSON")
+    plan_clear = plan_actions.add_parser("clear", help="delete this project's saved plans")
+    plan_clear.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    for sub in (create, plan_show, plan_list, plan_validate, plan_status, plan_next, replan, answer):
+        sub.add_argument("--json", action="store_true", help="print machine-readable JSON")
     return parser
 
 
@@ -194,6 +243,152 @@ def run_context(action: str | None, args: argparse.Namespace) -> int:
         print(json.dumps(manager.project_info(), indent=2))
     else:
         print(format_project(manager))
+    return 0
+
+
+def run_plan(action: str | None, args: argparse.Namespace) -> int:
+    """Plan and track work. Exit codes: 0 done, 1 refused, invalid or failed, 2 bad config."""
+    from coder_ai.agent import PlanError, PlanOrchestrator
+    from coder_ai.agent.report import (
+        format_list,
+        format_next,
+        format_plan,
+        format_plan_changes,
+        format_status,
+        format_task,
+        plan_json,
+    )
+    from coder_ai.agent.validator import validate_plan
+    from coder_ai.core.ollama_client import OllamaClient
+
+    action = action or "status"
+    manager, code = _context_manager()
+    if manager is None:
+        return code
+    plans = PlanOrchestrator(manager)
+    plans.load()
+    as_json = getattr(args, "json", False)
+
+    def client() -> OllamaClient:
+        """Return the configured Ollama client."""
+        settings = load_settings()
+        if not as_json:
+            print(f"Planning with {settings.model} (local, nothing is executed)...", flush=True)
+        return OllamaClient(model=settings.model, base_url=settings.ollama_host)
+
+    def show(plan, extra: str = "") -> None:
+        """Print a plan as JSON or text."""
+        if as_json:
+            print(json.dumps(plan_json(plan), indent=2, ensure_ascii=False))
+        else:
+            print(format_plan(plan))
+            if extra:
+                print(extra)
+
+    try:
+        if action == "clear":
+            if not args.yes and not _confirm(f"Delete every saved plan for {manager.workspace.root.name}?"):
+                return 1
+            print(f"Deleted {plans.store.clear(plans.project_id)} saved plan(s). Your project files "
+                  "were not touched.")
+            return 0
+        if action == "list":
+            items = plans.plans()
+            active = plans.plan.id if plans.plan else None
+            if as_json:
+                print(json.dumps([{"id": plan.id, "status": plan.status, "summary": plan.summary,
+                                   "active": plan.id == active} for plan in items], indent=2))
+            else:
+                print(format_list(items, active))
+            return 0
+        if action == "create":
+            ollama = client()
+            plan = plans.create(args.request, ollama, ollama.model)
+            show(plan, format_plan_changes(None, plans.notes))
+            return 1 if plan.planning_error else 0
+        if action == "use":
+            print(format_plan(plans.use(args.plan_id)))
+            return 0
+        if action == "show" and args.plan_id:
+            plan = plans.store.load(plans.project_id, args.plan_id)
+            if plan is None:
+                raise PlanError(f"No readable saved plan {args.plan_id!r} for this project.")
+            show(plan)
+            return 0
+        if plans.plan is None:
+            raise PlanError("There is no active plan. Create one with: coder plan create REQUEST")
+        if action == "show":
+            show(plans.plan)
+        elif action == "export":
+            print(json.dumps(plan_json(plans.plan), indent=2, ensure_ascii=False))
+        elif action == "validate":
+            report = validate_plan(plans.plan)
+            if as_json:
+                print(json.dumps(report.to_dict(), indent=2))
+            else:
+                print("The plan is valid." if report.ok else "The plan is not valid:")
+                print("\n".join([f"Error:   {e}" for e in report.errors]
+                                + [f"Warning: {w}" for w in report.warnings]))
+            return 0 if report.ok else 1
+        elif action == "status":
+            if as_json:
+                data = plan_json(plans.plan)
+                print(json.dumps({key: data[key] for key in ("id", "status", "summary", "request",
+                                                             "progress", "validation",
+                                                             "execution_order")}, indent=2))
+            else:
+                print(format_status(plans.plan))
+        elif action == "next":
+            following = plans.next_task()
+            if as_json:
+                print(json.dumps({"next_task": following.id if following else None,
+                                  "plan_status": plans.plan.status}, indent=2))
+            else:
+                print(format_next(plans.plan))
+        elif action == "approve":
+            print(format_plan(plans.plan))
+            report = validate_plan(plans.plan)
+            if report.ok and not args.yes and not _confirm("Approve this plan?"):
+                return 1
+            plans.approve()
+            print("Plan approved by you. Nothing has been executed; mark tasks as you work on them "
+                  "(coder plan task start T1).")
+        elif action == "reject":
+            plan = plans.reject(args.reason)
+            print(f"Plan {plan.status}. Its history is kept.")
+        elif action == "replan":
+            ollama = client()
+            plan, changes = plans.replan(args.change, ollama, ollama.model)
+            show(plan, format_plan_changes(changes, plans.notes))
+        elif action == "answer":
+            question = next((q for q in plans.plan.blocking_questions if q.number == args.number), None)
+            ollama = client() if question is not None else None
+            plan, replanned = plans.answer(args.number, args.text, ollama, ollama.model if ollama else "")
+            show(plan, "Planned again with your answer." if replanned else "Answer recorded.")
+            return 1 if plan.planning_error else 0
+        elif action == "retry":
+            ollama = client()
+            plan = plans.retry(ollama, ollama.model)
+            show(plan, format_plan_changes(None, plans.notes))
+            return 1 if plan.planning_error else 0
+        elif action == "task":
+            print(format_task(plans.task_action(args.action, args.task_id, args.note)))
+        elif action == "priority":
+            print(format_task(plans.set_priority(args.task_id, args.level), detail=False))
+        elif action == "remove":
+            plans.remove_task(args.task_id)
+            print(f"Removed {args.task_id.upper()} from the draft.")
+        elif action == "require":
+            plans.add_requirement(args.text)
+            print("Requirement recorded. Run `coder plan replan \"...\"` to update the tasks.")
+    except PlanError as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    except ConfigError as error:
+        print(f"Configuration error: {error}", file=sys.stderr)
+        return 2
+    if plans.save_error:
+        print(f"Warning: the plan could not be saved ({plans.save_error}).", file=sys.stderr)
     return 0
 
 
@@ -394,6 +589,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "context":
         return run_context(args.context_action, args)
+
+    if args.command == "plan":
+        return run_plan(args.plan_action, args)
 
     if args.command == "models":
         if args.models_action == "test-tools":

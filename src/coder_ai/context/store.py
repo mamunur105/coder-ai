@@ -46,12 +46,12 @@ class ContextStore:
         """Create a private folder."""
         path.mkdir(parents=True, exist_ok=True, mode=0o700)
 
-    def _write_json(self, path: Path, data: dict[str, Any]) -> None:
+    def write_json(self, path: Path, data: dict[str, Any]) -> None:
         """Write JSON atomically in a private folder."""
         self._mkdir(path.parent)
         atomic_write_text(path, json.dumps(data, indent=1, ensure_ascii=False) + "\n")
 
-    def _read_json(self, path: Path) -> dict[str, Any] | None:
+    def read_json(self, path: Path) -> dict[str, Any] | None:
         """Return a JSON object, or None if missing; record corruption as a problem."""
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -70,12 +70,12 @@ class ContextStore:
     def register_project(self, pid: str, root: Path) -> None:
         """Record which folder a project ID belongs to."""
         path = self.project_dir(pid) / PROJECT_FILE
-        if self._read_json(path) != {"root": str(root), "name": root.name}:
-            self._write_json(path, {"root": str(root), "name": root.name})
+        if self.read_json(path) != {"root": str(root), "name": root.name}:
+            self.write_json(path, {"root": str(root), "name": root.name})
 
     def load_index(self, pid: str, root: Path) -> ProjectIndex | None:
         """Return the saved index for this exact folder, or None."""
-        data = self._read_json(self.project_dir(pid) / INDEX_FILE)
+        data = self.read_json(self.project_dir(pid) / INDEX_FILE)
         if data is None:
             return None
         try:
@@ -90,7 +90,7 @@ class ContextStore:
 
     def save_index(self, pid: str, index: ProjectIndex) -> None:
         """Save the index atomically."""
-        self._write_json(self.project_dir(pid) / INDEX_FILE, index.to_dict())
+        self.write_json(self.project_dir(pid) / INDEX_FILE, index.to_dict())
 
     def index_path(self, pid: str) -> Path:
         """Return where the index is saved."""
@@ -106,7 +106,7 @@ class ContextStore:
 
     def save_session(self, session: Session) -> None:
         """Save a session and mark it as the project's active one."""
-        self._write_json(self.session_path(session.project_id, session.id), session.to_dict())
+        self.write_json(self.session_path(session.project_id, session.id), session.to_dict())
         atomic_write_text(self.project_dir(session.project_id) / ACTIVE_FILE, session.id + "\n")
 
     def load_session(self, pid: str, session_id: str) -> Session | None:
@@ -115,7 +115,7 @@ class ContextStore:
             path = self.session_path(pid, session_id)
         except ValueError:
             return None
-        data = self._read_json(path)
+        data = self.read_json(path)
         if data is None:
             return None
         try:

@@ -288,7 +288,9 @@ class PackageTests(unittest.TestCase):
                      "coder_ai.compatibility.memory", "coder_ai.compatibility.recommend",
                      "coder_ai.compatibility.report", "coder_ai.context.manager",
                      "coder_ai.context.report", "coder_ai.context.builder",
-                     "coder_ai.context.scanner", "coder_ai.context.project"):
+                     "coder_ai.context.scanner", "coder_ai.context.project",
+                     "coder_ai.agent.orchestrator", "coder_ai.agent.replanner",
+                     "coder_ai.agent.report", "coder_ai.agent.persistence"):
             with self.subTest(module=name):
                 importlib.import_module(name)
 

@@ -24,13 +24,14 @@ CODER AI is an interactive terminal application, built with [Textual](https://te
 - Project context: CODER AI scans the project folder read-only, detects its type, languages, frameworks and layout, and adds the most relevant files to each request (`coder context`, `/project`)
 - Conversation memory per project: earlier messages, the active task, requirements, decisions and open items are saved locally and resumed next time (`/session`, `/new`, `/clear`)
 - Context budget: requests are fitted to the model's real context window, and the UI says what did not fit
+- Planning: the local model turns a development request into a reviewable plan of small tasks with dependencies, acceptance criteria and verification steps; CODER AI validates it, keeps it a draft until you approve it, and tracks the task states you set (`coder plan`, `/plan`). Planning never edits files or runs anything
 - Configurable Ollama host and model, stored outside the repository
 
 ### Planned
 
 - Model selector and live provider status in the UI
 - Streaming responses
-- Project-aware agents: inspection, planning, coding, testing and review
+- Project-aware agents that carry out approved plans: coding, testing and review
 - Safety layer: project-only file access, approval before writes, deletions and risky commands
 - Optional external providers through explicit configuration
 - PyPI and Homebrew distribution
@@ -75,12 +76,17 @@ coder context refresh  # rescan the project; only changed files are re-read
 coder context find "where is the config loaded"  # which files a request would retrieve
 coder context session  # this project's current conversation
 coder context clear [--sessions]  # delete the saved index (and conversations)
+coder plan create "add a CSV export"  # ask the local model for a draft plan
+coder plan [status]    # progress, dependencies and the next task (add --json)
+coder plan approve     # approve the draft after reviewing it (asks first)
+coder plan task done T1 "tests pass"  # mark a task as you work through it
+coder plan replan "also export JSON"  # revise the plan; finished tasks are kept
 coder            # open the interactive terminal (coder-ai does the same)
 coder --version
 coder --help
 ```
 
-In the terminal, type a request and press **Enter**. Press **Ctrl+Q** to exit. Type `/help` for the context commands described in [Project and conversation context](#project-and-conversation-context).
+In the terminal, type a request and press **Enter**. Press **Ctrl+Q** to exit. Type `/help` for the context commands described in [Project and conversation context](#project-and-conversation-context), and `/plan help` for [planning](#planning-and-task-tracking).
 
 Without installing, you can also run `python coder.py` or `PYTHONPATH=src python -m coder_ai` from the repository root, as long as the dependencies are installed.
 
@@ -438,6 +444,43 @@ Context is stored in the CODER AI data folder, never in your project:
 
 Each project has its own folder, named by a hash of its path, holding the index and its conversations; another project's data is never used. Folders are created owner-only (`0700`) and files are written atomically. Corrupted or unreadable files are reported and ignored, never fatal. Secret-looking values (API keys, tokens, private keys, passwords in assignments and URLs) are redacted before anything is saved. If saving fails, the status line says "not saved" and memory lasts only until you quit. `coder context clear` deletes a project's index; `--sessions` also deletes its conversations (with confirmation); `--all-projects` deletes everything. None of these touch your project files. Nothing is sent anywhere except to your Ollama server.
 
+## Planning and task tracking
+
+CODER AI can turn a development request into a structured plan, using the local Ollama model and the project context described above. This works with every model, including ones whose project tools are disabled. **Planning only plans:** it never creates, edits or deletes files, runs commands or tests, installs packages, touches Git or switches models. Planning requests are sent without tool definitions, even when the model's tool calling is verified.
+
+### How a plan is made
+
+1. **Request analysis.** Your request is sent with the project overview, the most relevant file excerpts, the active task, notes, decisions and recent messages, fitted to the model's context window. The model is asked for one JSON object (Ollama's structured output, temperature 0) describing the goal, expected outcome, scope, requirements, constraints, assumptions, risks, questions, verification strategy and 2 to 8 small tasks.
+2. **Strict checking.** CODER AI parses the reply and rejects unknown fields (so the model cannot mark anything approved or done), invalid values, duplicate IDs, missing dependencies and cycles. Long text is shortened and secret-looking values redacted. A rejected reply is sent back once with the problems; if the second reply is also unusable, or Ollama cannot be reached, or the request does not fit the window, the plan keeps your request and records the failure (`plan retry` tries again). Esc in the terminal cancels planning and discards the reply.
+3. **Files.** Paths the model names are checked against the project folder rules, without opening them: inside the project and in the index ("in the project"), existing but not indexed, or a proposed new file. Paths outside the project and secret-looking files are dropped and reported.
+4. **Clarification.** Questions the model marks as blocking must be answered (`plan answer N TEXT`) before the plan can be approved. After the last blocking answer, the request is planned again with your answers.
+5. **Validation.** Every task needs an ID (T1, T2, ...), a title, description, objective, acceptance criteria and a verification step. Dependencies must exist and must not loop; duplicate tasks and impossible states are errors. Unconfirmed model assumptions, large tasks and risks are warnings. `plan validate` shows the result; a plan with errors cannot be approved.
+6. **Your review.** The plan stays a **draft** until you approve it (`plan approve`, which asks for confirmation; off a terminal it needs `--yes`). Showing a plan is never approval. You can reject it, request changes (`plan replan TEXT`), add requirements (`plan require TEXT`), remove draft tasks (`plan remove ID`) and change priorities (`plan priority ID LEVEL`).
+
+Every fact in a plan is labelled by where it came from: **from you**, a **project fact** found by CODER AI's scan, a **model proposal, not confirmed**, or **unknown**.
+
+### Tasks and progress
+
+| Status | Meaning |
+|---|---|
+| `pending` | Waiting for its dependencies |
+| `ready` | Every dependency is completed |
+| `in_progress` | You started it (one task at a time) |
+| `blocked` | You blocked it with a reason, or a dependency was cancelled |
+| `completed` | You marked it done (final) |
+| `failed` | You marked it failed with a reason; `reopen` makes it ready again |
+| `cancelled` | Cancelled by you or by a revision (final, kept as history) |
+
+Only you change task states (`plan task start|done|fail|block|unblock|pause|reopen|cancel ID [NOTE]`, or `/plan start T1` in the terminal), and only after the plan is approved. Starting or finishing a task whose dependencies are not completed is refused. CODER AI does not run, test or verify any task: reports say so, and the JSON output has `"verified_by_coder_ai": false`. The plan is completed once every task is completed or cancelled. `plan next` shows the next ready task in dependency order (then priority); `plan status` reports the request, task counts, order, tasks that do not depend on each other, assumptions, open questions, the verification strategy and the next task. In the terminal, a line under the context status shows the active plan, its state, progress and next task.
+
+### Replanning
+
+`plan replan TEXT` sends the current plan and your change to the model. Completed and in-progress tasks are kept exactly as they are (model changes to them are ignored and reported), open tasks the model leaves out are cancelled rather than deleted, and new tasks get IDs that were never used. Your requirements, answers and earlier changes are always kept and sent again. If the revision adds, removes or changes tasks of an approved plan, the plan returns to draft and needs your approval again; CODER AI lists what changed. A failed revision leaves the plan unchanged.
+
+### Plan storage
+
+Plans are saved in the project's private context folder (see [Storage and privacy](#storage-and-privacy)), under `plans/`, separately from conversations, with the same owner-only permissions, atomic writes and handling of corrupted files. Each plan keeps its history: creation, answers, approvals, revisions and task changes. The active plan is resumed when you restart. `coder plan list` lists saved plans, `coder plan use ID` switches, `coder plan export` prints JSON and `coder plan clear` deletes this project's plans (with confirmation). In a folder CODER AI refuses (such as your home folder), plans last only until you quit.
+
 ## Development
 
 ```bash
@@ -478,6 +521,15 @@ src/coder_ai/
 │   ├── privacy.py                 Secret redaction
 │   ├── manager.py                 Ties it together for the UI and CLI
 │   └── report.py                  Text formatting
+├── agent/                         Planning and task tracking (nothing is executed)
+│   ├── schema.py                  Typed, immutable plans and tasks
+│   ├── planner.py, decomposer.py  Model request and strict reply checking
+│   ├── dependencies.py            Dependency graph, cycles and execution order
+│   ├── validator.py, progress.py  Plan validation and task state transitions
+│   ├── replanner.py               Revisions that keep finished work
+│   ├── persistence.py             Private plan storage
+│   ├── orchestrator.py            Ties it together for the UI and CLI
+│   └── report.py                  Text and JSON reports
 ├── tools/                         Structured tool calling
 │   ├── schema.py, registry.py     Tool definitions, validation and registration
 │   ├── executor.py                Central execution, approvals and limits
@@ -574,6 +626,15 @@ tests/                             unittest/pytest test suite
 - Secret redaction uses patterns. A secret in an unusual format inside an ordinary file can still reach the local model, though never another service.
 - Project identity is the folder path: moving a project starts a fresh context.
 - Answers come from the local model, which can still misread the context it is given.
+
+### Planning limitations
+
+- Plans come from the local model. CODER AI checks their structure, not whether the approach is right; a 7B model can propose vague, redundant or mistaken tasks and may ask questions the project context already answers.
+- Planning a request takes one model call (two if the first reply is rejected); with `qwen2.5-coder:7b` on an M2 Pro each call took 40 to 50 seconds. Cancelling discards the reply, but Ollama finishes generating it in the background.
+- With a 4,096-token window, the plan reply is limited to about 1,500 tokens, so plans are kept to a few short tasks.
+- Contradictory requirements are not detected automatically; duplicate tasks are detected only by identical titles or objectives.
+- Revisions compare tasks by ID and content, so a reworded task counts as changed and an approved plan returns to draft.
+- Tasks are tracked, not carried out. Executing approved tasks is planned for a later phase.
 
 ## Privacy
 

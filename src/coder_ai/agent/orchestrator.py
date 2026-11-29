@@ -1,0 +1,327 @@
+"""Coordinate planning, validation, approval, task states and storage. Nothing is executed."""
+
+import threading
+from dataclasses import replace
+from typing import Any
+
+from coder_ai.agent.decomposer import ModelOutputError, ModelPlan, build_tasks, clean_text
+from coder_ai.agent.dependencies import DependencyGraph
+from coder_ai.agent.persistence import PlanStore
+from coder_ai.agent.planner import (
+    PlanningError,
+    apply_proposal,
+    ask_model,
+    failed,
+    new_plan,
+    request_message,
+)
+from coder_ai.agent.progress import (
+    PlanError,
+    Progress,
+    finish_if_done,
+    next_task,
+    progress,
+    record,
+    transition,
+    update_readiness,
+)
+from coder_ai.agent.replanner import PlanChanges, replan_message, replan_problems, revise
+from coder_ai.agent.schema import (
+    BLOCKED,
+    CANCELLED,
+    COMPLETED,
+    FAILED,
+    IN_PROGRESS,
+    PENDING,
+    PLAN_APPROVED,
+    PLAN_CANCELLED,
+    PLAN_COMPLETED,
+    PLAN_DRAFT,
+    PLAN_REJECTED,
+    PRIORITIES,
+    READY,
+    SOURCE_USER,
+    Item,
+    Plan,
+    Task,
+)
+from coder_ai.agent.validator import ValidationReport, validate_plan
+from coder_ai.context.limits import ContextOverflow
+from coder_ai.context.manager import ContextManager
+
+MAX_NOTE_CHARS = 500
+# Task actions you can take, and the status each one sets.
+TASK_ACTIONS = {
+    "start": IN_PROGRESS,
+    "done": COMPLETED,
+    "fail": FAILED,
+    "block": BLOCKED,
+    "unblock": PENDING,
+    "pause": READY,
+    "reopen": READY,
+    "cancel": CANCELLED,
+}
+
+
+def new_plan_problems(proposal: ModelPlan) -> list[str]:
+    """Return dependency problems in a proposal for a new plan."""
+    try:
+        tasks, _ = build_tasks(proposal, "check", None, None)
+    except ModelOutputError as error:
+        return [str(error)]
+    graph = DependencyGraph(tasks)
+    problems = [f"{task} depends on {dep}, which does not exist" for task, dep in graph.missing()]
+    problems += [f"{task} depends on itself" for task in graph.self_dependencies()]
+    cycle = graph.find_cycle()
+    if cycle:
+        problems.append("circular dependency: " + " -> ".join(cycle))
+    return problems
+
+
+class PlanOrchestrator:
+    """The active plan for one project, and every change you make to it."""
+
+    def __init__(self, context: ContextManager, store: PlanStore | None = None) -> None:
+        """Use the project's context manager and its private storage."""
+        self.context = context
+        self.store = store or PlanStore(context.store)
+        self.plan: Plan | None = None
+        self.save_error: str | None = None
+        self.notes: list[str] = []
+        self.last_changes: PlanChanges | None = None
+        self._lock = threading.RLock()
+
+    @property
+    def project_id(self) -> str:
+        """Return the project ID plans are stored under."""
+        return self.context.project_id or "no-project"
+
+    @property
+    def persisted(self) -> bool:
+        """Return True if plans are being saved to disk."""
+        return self.context.available and self.save_error is None
+
+    def load(self) -> Plan | None:
+        """Load the project's active plan, if one is saved."""
+        if self.context.available:
+            with self._lock:
+                self.plan = self.store.active(self.project_id)
+        return self.plan
+
+    def _save(self, plan: Plan) -> Plan:
+        """Keep the plan as the active one and save it; a failed save is remembered."""
+        with self._lock:
+            self.plan = plan
+            if self.context.available:
+                try:
+                    self.store.save(plan)
+                    self.save_error = None
+                except OSError as error:
+                    self.save_error = str(error)
+        return plan
+
+    def _active(self) -> Plan:
+        """Return the active plan or explain how to create one."""
+        if self.plan is None:
+            raise PlanError("There is no active plan. Create one with: plan create REQUEST")
+        return self.plan
+
+    # Planning with the model ---------------------------------------------------------
+
+    def create(self, request: str, client: Any, model: str,
+               cancel: threading.Event | None = None) -> Plan:
+        """Plan a request with the local model and return the draft; it is never approved here."""
+        request = request.strip()
+        if not request:
+            raise PlanError("Describe what you want to build or change.")
+        self.notes = []
+        self.last_changes = None
+        draft = self._save(new_plan(self.project_id, request, model))
+        return self._plan(draft, client, model, cancel)
+
+    def _plan(self, plan: Plan, client: Any, model: str, cancel: threading.Event | None) -> Plan:
+        """Ask the model for the plan's tasks; a failure is recorded and the request kept."""
+        message = request_message(plan.request, plan.requirements, plan.questions)
+        try:
+            reply = ask_model(self.context, client, model, message, check=new_plan_problems,
+                              cancel=cancel)
+        except (PlanningError, ContextOverflow) as error:
+            return self._save(failed(plan, error))
+        plan = replace(plan, model=model, status=PLAN_DRAFT)
+        plan, self.notes = apply_proposal(plan, reply, self.context)
+        return self._save(plan)
+
+    def retry(self, client: Any, model: str, cancel: threading.Event | None = None) -> Plan:
+        """Plan the active draft's request again from scratch, keeping your requirements and answers."""
+        plan = self._active()
+        if plan.status != PLAN_DRAFT:
+            raise PlanError(f"The plan is {plan.status}; use replan to change it.")
+        self.notes = []
+        return self._plan(plan, client, model, cancel)
+
+    def answer(self, number: int, text: str, client: Any, model: str,
+               cancel: threading.Event | None = None) -> tuple[Plan, bool]:
+        """Record your answer; after the last blocking answer, plan again. Returns (plan, replanned)."""
+        plan = self._active()
+        text = clean_text(text, MAX_NOTE_CHARS)
+        question = next((q for q in plan.questions if q.number == number), None)
+        if question is None:
+            raise PlanError(f"There is no question {number}.")
+        if not text:
+            raise PlanError("Give an answer after the question number.")
+        questions = tuple(replace(q, answer=text) if q.number == number else q for q in plan.questions)
+        plan = self._save(record(replace(plan, questions=questions), "answer",
+                                 f"Question {number} answered by you"))
+        if not question.blocking or plan.blocking_questions:
+            return plan, False
+        if plan.status == PLAN_DRAFT and not any(t.status in (IN_PROGRESS, COMPLETED) for t in plan.tasks):
+            return self._plan(plan, client, model, cancel), True
+        plan, _ = self.replan(f"The user answered question {number}: {text}", client, model, cancel,
+                              keep_change=False)
+        return plan, True
+
+    def replan(self, change: str, client: Any, model: str, cancel: threading.Event | None = None,
+               keep_change: bool = True) -> tuple[Plan, PlanChanges]:
+        """Revise the plan for a change you describe; finished work is kept.
+
+        If the revision changes the tasks of an approved plan, it returns to draft and
+        needs your approval again. On failure the plan is unchanged and PlanError is raised.
+        """
+        plan = self._active()
+        change = clean_text(change, MAX_NOTE_CHARS)
+        if not change:
+            raise PlanError("Describe what should change.")
+        if not plan.tasks:
+            raise PlanError("The plan has no tasks yet; use retry to plan the request again.")
+        if plan.status == PLAN_CANCELLED:
+            raise PlanError("The plan was cancelled; create a new plan instead.")
+        if keep_change:
+            plan = replace(plan, requirements=(*plan.requirements, Item(f"Change: {change}", SOURCE_USER)))
+        try:
+            reply = ask_model(self.context, client, model, replan_message(plan, change),
+                              check=replan_problems(plan), cancel=cancel)
+        except (PlanningError, ContextOverflow) as error:
+            self._save(record(self._active(), "failed", f"Replanning failed: {error}"))
+            raise PlanError(f"Replanning failed: {error} The plan was not changed.") from error
+        revised, changes, self.notes = revise(plan, reply, self.context, change)
+        self.last_changes = changes
+        return self._save(replace(revised, model=model)), changes
+
+    # Your decisions --------------------------------------------------------------------
+
+    def validation(self) -> ValidationReport:
+        """Return the active plan's validation report."""
+        return validate_plan(self._active())
+
+    def approve(self) -> Plan:
+        """Approve the active draft; refused while it has errors or blocking questions."""
+        plan = self._active()
+        if plan.status != PLAN_DRAFT:
+            raise PlanError(f"Only a draft can be approved; this plan is {plan.status}.")
+        report = validate_plan(plan)
+        if not report.ok:
+            raise PlanError("The plan cannot be approved yet:\n" + "\n".join(f"- {e}" for e in report.errors))
+        plan = replace(plan, status=PLAN_APPROVED, approved_revision=plan.revision)
+        plan = record(update_readiness(plan), "approved", f"Revision {plan.revision} approved by you")
+        return self._save(finish_if_done(plan))
+
+    def reject(self, reason: str = "") -> Plan:
+        """Reject a draft, or cancel an approved plan; its history is kept."""
+        plan = self._active()
+        reason = clean_text(reason, MAX_NOTE_CHARS)
+        if plan.status == PLAN_DRAFT:
+            status = PLAN_REJECTED
+        elif plan.status == PLAN_APPROVED:
+            status = PLAN_CANCELLED
+        else:
+            raise PlanError(f"The plan is already {plan.status}.")
+        detail = f"{'Rejected' if status == PLAN_REJECTED else 'Cancelled'} by you" + (f": {reason}" if reason else "")
+        return self._save(record(replace(plan, status=status), status, detail))
+
+    def task_action(self, action: str, task_id: str, text: str = "") -> Task:
+        """Change a task's status as you say; CODER AI never marks work done by itself."""
+        if action not in TASK_ACTIONS:
+            raise PlanError(f"Unknown task action {action!r}; use one of {', '.join(TASK_ACTIONS)}.")
+        plan = self._active()
+        task = plan.task(task_id)
+        if task is None:
+            raise PlanError(f"No task {task_id.upper()} in this plan.")
+        expected = {"unblock": (BLOCKED,), "pause": (IN_PROGRESS,), "reopen": (FAILED,)}.get(action)
+        if expected and task.status not in expected:
+            raise PlanError(f"{task.id} is {task.status.replace('_', ' ')}; {action} applies to "
+                            f"{' or '.join(expected).replace('_', ' ')} tasks.")
+        text = clean_text(text, MAX_NOTE_CHARS)
+        status = TASK_ACTIONS[action]
+        if status == COMPLETED:
+            plan = transition(plan, task.id, status, note=text)
+        else:
+            plan = transition(plan, task.id, status, reason=text or None)
+        self._save(plan)
+        return plan.task(task.id)
+
+    def add_requirement(self, text: str) -> Plan:
+        """Record a requirement from you; the tasks change only when you replan."""
+        plan = self._active()
+        text = clean_text(text, MAX_NOTE_CHARS)
+        if not text:
+            raise PlanError("Give the requirement text.")
+        plan = replace(plan, requirements=(*plan.requirements, Item(text, SOURCE_USER)),
+                       stale="you added a requirement; replan to update the tasks")
+        return self._save(record(plan, "requirement", f"Requirement added by you: {text}"))
+
+    def remove_task(self, task_id: str) -> Plan:
+        """Remove a task from a draft; approved plans cancel tasks instead."""
+        plan = self._active()
+        task = plan.task(task_id)
+        if task is None:
+            raise PlanError(f"No task {task_id.upper()} in this plan.")
+        if plan.status != PLAN_DRAFT:
+            raise PlanError(f"The plan is {plan.status}; use task cancel {task.id} instead, which "
+                            "keeps its history.")
+        dependents = DependencyGraph(plan.tasks).dependents(task.id)
+        if dependents:
+            raise PlanError(f"{', '.join(dependents)} depend{'s' if len(dependents) == 1 else ''} on "
+                            f"{task.id}; remove or replan those first.")
+        plan = replace(plan, tasks=tuple(item for item in plan.tasks if item.id != task.id))
+        return self._save(record(plan, "removed", f"{task.id} ({task.title}) removed by you"))
+
+    def set_priority(self, task_id: str, priority: str) -> Task:
+        """Change a task's priority; this does not need approval again."""
+        plan = self._active()
+        priority = priority.strip().lower()
+        if priority not in PRIORITIES:
+            raise PlanError(f"Priority must be one of {', '.join(PRIORITIES)}.")
+        task = plan.task(task_id)
+        if task is None:
+            raise PlanError(f"No task {task_id.upper()} in this plan.")
+        if task.status in (COMPLETED, CANCELLED):
+            raise PlanError(f"{task.id} is {task.status}; its priority no longer matters.")
+        if plan.status in (PLAN_REJECTED, PLAN_CANCELLED, PLAN_COMPLETED):
+            raise PlanError(f"The plan is {plan.status}.")
+        updated = replace(task, priority=priority)
+        plan = replace(plan, tasks=tuple(updated if item.id == task.id else item for item in plan.tasks))
+        self._save(record(plan, "priority", f"{task.id} priority {task.priority} -> {priority} (by you)"))
+        return updated
+
+    # Choosing and reporting ----------------------------------------------------------
+
+    def plans(self) -> list[Plan]:
+        """Return the project's saved plans, newest first (or just the unsaved active one)."""
+        if not self.context.available:
+            return [self.plan] if self.plan else []
+        return self.store.plans(self.project_id)
+
+    def use(self, plan_id: str) -> Plan:
+        """Make a saved plan the active one."""
+        plan = self.store.load(self.project_id, plan_id) if self.context.available else None
+        if plan is None:
+            raise PlanError(f"No readable saved plan {plan_id!r} for this project.")
+        return self._save(plan)
+
+    def progress(self) -> Progress:
+        """Return the active plan's progress."""
+        return progress(self._active())
+
+    def next_task(self) -> Task | None:
+        """Return the task to work on next, if the plan is approved."""
+        return next_task(self._active())

@@ -13,6 +13,17 @@ from textual.app import App, ComposeResult
 from textual.containers import Container, Horizontal
 from textual.widgets import Button, Footer, Header, Input, RichLog, Static
 
+from coder_ai.agent import PlanError, PlanOrchestrator
+from coder_ai.agent.report import (
+    format_list,
+    format_next,
+    format_plan,
+    format_plan_changes,
+    format_status,
+    format_task,
+    status_line as plan_status_line,
+)
+from coder_ai.agent.validator import validate_plan
 from coder_ai.config.settings import Settings
 from coder_ai.context.limits import ContextOverflow, estimate_tokens
 from coder_ai.context.manager import ContextManager
@@ -51,9 +62,32 @@ COMMAND_HELP = (
     ("/require TEXT", "record a requirement you approved"),
     ("/decide TEXT", "record a decision"),
     ("/todo TEXT", "record an open item; /done N removes item N"),
+    ("/plan ...", "plan a request as tasks and track them (/plan help)"),
 )
+PLAN_HELP = (
+    ("/plan create TEXT", "ask the local model for a draft plan (Esc cancels)"),
+    ("/plan [status]", "progress, dependencies and the next task"),
+    ("/plan show | list | next", "the full plan, saved plans, or the next task"),
+    ("/plan validate", "check the plan for errors"),
+    ("/plan approve", "approve the draft (only you can)"),
+    ("/plan reject [REASON]", "reject the draft, or cancel an approved plan"),
+    ("/plan answer N TEXT", "answer question N; plans again after the last blocking one"),
+    ("/plan replan TEXT", "revise the plan; finished work is kept"),
+    ("/plan retry", "plan the draft's request again"),
+    ("/plan require TEXT", "add a requirement (then replan)"),
+    ("/plan ACTION ID [NOTE]", "change a task: start, done, fail, block, unblock, pause, "
+                                "reopen or cancel"),
+    ("/plan priority ID LEVEL", "set a task's priority: high, medium or low"),
+    ("/plan remove ID", "remove a task from a draft"),
+    ("/plan use PLAN_ID", "switch to a saved plan"),
+)
+PLAN_TASK_ACTIONS = frozenset({"start", "done", "fail", "block", "unblock", "pause", "reopen", "cancel"})
 NOTE_COMMANDS = {"/require": "requirements", "/decide": "decisions", "/todo": "open_items"}
 COMMANDS = frozenset({"/help", "/done", *(item[0].split()[0] for item in COMMAND_HELP)})
+PLAN_MODEL_ACTIONS = frozenset({"create", "replan", "answer", "retry"})
+PLAN_ACTIONS = frozenset({"help", "list", "use", "status", "show", "next", "validate", "approve",
+                          "reject", "require", "priority", "remove", *PLAN_MODEL_ACTIONS,
+                          *PLAN_TASK_ACTIONS})
 
 
 def clipboard_command(
@@ -148,6 +182,12 @@ class CoderApp(App):
         color: #9ca3af;
     }
 
+    #plan-status {
+        height: auto;
+        padding: 0 1;
+        color: #c4b5fd;
+    }
+
     #help {
         height: 2;
         color: #9ca3af;
@@ -166,6 +206,8 @@ class CoderApp(App):
         super().__init__()
         self.tools = tools
         self.context = context
+        self.plans = PlanOrchestrator(context) if context is not None else None
+        self._plan_cancel: threading.Event | None = None
         self.capability: Capability | None = None
         self._turn: TurnState | None = None
         settings = settings or Settings()
@@ -215,6 +257,11 @@ class CoderApp(App):
                 yield Static(
                     self.context.status_text(),
                     id="context-status",
+                    markup=False,
+                )
+                yield Static(
+                    "",
+                    id="plan-status",
                     markup=False,
                 )
 
@@ -267,6 +314,13 @@ class CoderApp(App):
 
     # Project and conversation context ----------------------------------------
 
+    def _update_plan_status(self) -> None:
+        """Show the active plan's status, or nothing when there is no plan."""
+        if self.plans is not None:
+            widget = self.query_one("#plan-status", Static)
+            widget.update(plan_status_line(self.plans.plan) if self.plans.plan else "")
+            widget.display = self.plans.plan is not None
+
     def _update_context_status(self) -> None:
         """Show the current context state under the main status line."""
         if self.context is not None:
@@ -277,6 +331,11 @@ class CoderApp(App):
         """Resume the saved session and bring the project index up to date."""
         context = self.context
         context.load()
+        plan = self.plans.load()
+        if plan is not None:
+            self.call_from_thread(self._note, f"Active plan: {plan.summary} ({plan.status}). "
+                                              "/plan shows its status.", "cyan")
+        self.call_from_thread(self._update_plan_status)
         if not context.available:
             self.call_from_thread(self._note, f"Project context is off: {context.unavailable_reason} "
                                               "Conversation memory lasts only until you quit.")
@@ -356,6 +415,127 @@ class CoderApp(App):
             removed = context.remove_note("open_items", int(argument)) if argument.isdigit() else None
             self._note(f"Done: {removed}" if removed else "Usage: /done N, where N is an open item "
                        "number from /session.", "cyan" if removed else "yellow")
+        elif command == "/plan":
+            try:
+                self.handle_plan(argument)
+            except PlanError as error:
+                self._note(str(error))
+            self._update_plan_status()
+        self._update_context_status()
+
+    # Plans ----------------------------------------------------------------------
+
+    def handle_plan(self, argument: str) -> None:
+        """Run a /plan action; only actions that need the model run in the background."""
+        action, _, rest = argument.partition(" ")
+        action = action.lower() or "status"
+        rest = rest.strip()
+        plans = self.plans
+        if action not in PLAN_ACTIONS:
+            raise PlanError(f"Unknown plan action {action!r}. Type /plan help.")
+        if action == "help":
+            width = max(len(name) for name, _ in PLAN_HELP)
+            self._show_block("\n".join(["Plan commands (nothing is executed):"] + [
+                f"  {name:<{width}}  {text}" for name, text in PLAN_HELP]))
+        elif action in PLAN_MODEL_ACTIONS:
+            self._start_planning(action, rest)
+        elif action == "list":
+            self._show_block(format_list(plans.plans(), plans.plan.id if plans.plan else None))
+        elif action == "use":
+            self._show_block(format_plan(plans.use(rest)))
+        elif plans.plan is None:
+            self._note("No active plan. Use /plan create TEXT to plan a request.", "cyan")
+        elif action == "status":
+            self._show_block(format_status(plans.plan))
+        elif action == "show":
+            self._show_block(format_plan(plans.plan))
+        elif action == "next":
+            self._show_block(format_next(plans.plan))
+        elif action == "validate":
+            report = validate_plan(plans.plan)
+            self._show_block("\n".join(["The plan is valid." if report.ok else "The plan is not valid:"]
+                                       + [f"Error:   {e}" for e in report.errors]
+                                       + [f"Warning: {w}" for w in report.warnings]))
+        elif action == "approve":
+            plans.approve()
+            self._note("Plan approved by you. Nothing has been executed; mark tasks as you work "
+                       "(/plan start T1, /plan done T1).", "bold green")
+        elif action == "reject":
+            plan = plans.reject(rest)
+            self._note(f"Plan {plan.status}. Its history is kept.", "cyan")
+        elif action == "require":
+            plans.add_requirement(rest)
+            self._note("Requirement recorded. Use /plan replan TEXT to update the tasks.", "cyan")
+        elif action in PLAN_TASK_ACTIONS:
+            task_id, _, note = rest.partition(" ")
+            if not task_id:
+                raise PlanError(f"Usage: /plan {action} TASK_ID [NOTE]")
+            self._show_block(format_task(plans.task_action(action, task_id, note.strip()), detail=False))
+        elif action == "priority":
+            task_id, _, level = rest.partition(" ")
+            self._show_block(format_task(plans.set_priority(task_id, level), detail=False))
+        elif action == "remove":
+            plans.remove_task(rest)
+            self._note(f"Removed {rest.upper()} from the draft.", "cyan")
+        if plans.save_error:
+            self._note(f"The plan could not be saved ({plans.save_error}); it is kept for this run only.")
+
+    def _start_planning(self, action: str, text: str) -> None:
+        """Check the arguments, then plan with the model in a worker thread."""
+        if self._plan_cancel is not None:
+            raise PlanError("Planning is already running; press Esc to cancel it.")
+        if not self.ollama.model:
+            raise PlanError("No local model is configured.")
+        if action in ("create", "replan") and not text:
+            raise PlanError(f"Usage: /plan {action} TEXT")
+        number = None
+        if action == "answer":
+            first, _, text = text.partition(" ")
+            if not first.isdigit() or not text.strip():
+                raise PlanError("Usage: /plan answer N TEXT")
+            number = int(first)
+        if action in ("replan", "answer", "retry") and self.plans.plan is None:
+            raise PlanError("No active plan. Use /plan create TEXT to plan a request.")
+        self._plan_cancel = threading.Event()
+        self._note(f"Planning with {self.ollama.model}; nothing is executed. Press Esc to cancel.", "dim")
+        self.query_one("#status", Static).update(self.status_line("planning..."))
+        self.run_planning(action, text.strip(), number, self._plan_cancel)
+
+    @work(thread=True, exclusive=True, group="plan")
+    def run_planning(self, action: str, text: str, number: int | None,
+                     cancel: threading.Event) -> None:
+        """Create, answer, retry or replan in the background and show the result."""
+        plans = self.plans
+        message = ""
+        try:
+            if action == "create":
+                plan = plans.create(text, self.ollama, self.ollama.model, cancel)
+            elif action == "retry":
+                plan = plans.retry(self.ollama, self.ollama.model, cancel)
+            elif action == "answer":
+                plan, replanned = plans.answer(number, text, self.ollama, self.ollama.model, cancel)
+                message = "Planned again with your answer." if replanned else "Answer recorded."
+            else:
+                plan, changes = plans.replan(text, self.ollama, self.ollama.model, cancel)
+                message = format_plan_changes(changes, [])
+            notes = format_plan_changes(None, plans.notes)
+            self.call_from_thread(self._show_block, format_plan(plan))
+            if plan.planning_error:
+                self.call_from_thread(self._note, f"Planning did not finish: {plan.planning_error}",
+                                      "bold red")
+            for line in (message, notes):
+                if line:
+                    self.call_from_thread(self._note, line, "cyan")
+        except PlanError as error:
+            self.call_from_thread(self._note, str(error), "bold red")
+        finally:
+            self.call_from_thread(self._planning_finished)
+
+    def _planning_finished(self) -> None:
+        """Allow new planning and refresh the status lines."""
+        self._plan_cancel = None
+        self.query_one("#status", Static).update(self.status_line("connected"))
+        self._update_plan_status()
         self._update_context_status()
 
     def _last_context_text(self) -> str:
@@ -531,13 +711,19 @@ class CoderApp(App):
         prompt_input.focus()
 
     def action_stop_tools(self) -> None:
-        """Stop the running tool turn after the current step."""
+        """Stop the running tool turn after the current step, or cancel planning."""
+        if self._plan_cancel is not None and not self._plan_cancel.is_set():
+            self._plan_cancel.set()
+            self._note("Cancelling planning; the model's reply will be discarded and your "
+                       "request kept.")
         if self._turn is not None and not self._turn.cancel.is_set():
             self._turn.cancel.set()
             self._note("Stopping after the current step...")
 
     def on_unmount(self) -> None:
-        """Cancel any running turn so worker threads can finish."""
+        """Cancel any running turn or planning so worker threads can finish."""
+        if self._plan_cancel is not None:
+            self._plan_cancel.set()
         if self._turn is not None:
             self._turn.cancel.set()
 

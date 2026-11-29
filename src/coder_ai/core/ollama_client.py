@@ -63,10 +63,16 @@ class OllamaClient:
         timeout: float = 180.0,
         model: str | None = None,
         keep_alive: str | int | None = None,
+        format: str | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Send one non-streaming chat request and return the reply message."""
+        """Send one non-streaming chat request and return the reply message.
+
+        format asks Ollama for JSON output matching a schema; the reply must still be validated.
+        """
         payload: dict[str, Any] = {"model": model or self.model, "messages": messages,
                                    "stream": False}
+        if format is not None:
+            payload["format"] = format
         if keep_alive is not None:
             payload["keep_alive"] = keep_alive
         if tools:
