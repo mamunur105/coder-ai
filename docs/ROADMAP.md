@@ -1,0 +1,96 @@
+# Roadmap
+
+> Canonical roadmap. Related: [Vision](PROJECT_VISION.md) · [Architecture](ARCHITECTURE.md) · [Architecture decisions](ARCHITECTURE_DECISIONS.md)
+>
+> Direction recorded in [ADR-007](ARCHITECTURE_DECISIONS.md#adr-007-modify-the-roadmap-rather-than-redesign). Completed phases are historical and must not be rewritten. Do not reorder major phases or change their architecture without a new decision record. Every phase must keep the existing test suite green.
+
+**Project status:** pre-alpha (`0.1.0.dev0`). **Next phase: 3.0.**
+
+## Completed phases
+
+| Phase | Title | Commit |
+|---|---|---|
+| 0 | Stabilize the existing terminal | `2a4e0e3` |
+| 1 | Packaging foundation | `49bf1fd` |
+| 2.1 | Hardware detection and system profiling | `b8df47c` |
+| 2.2 – 2.4 | Model compatibility, recommendation, guided setup, downloads and verification | `335baec` |
+| 2.5 | Read-only project tools in a secured workspace, approval UI | `335baec` |
+| 2.6 | Tool-calling capability gate | `335baec` |
+| 2.7 | Project context, retrieval, budget and conversation memory | `335baec` |
+| 2.8 | Planning and task tracking (tasks are tracked, **not executed**) | `4f5c3cd` |
+
+## Planned phases
+
+Status of every phase below: **Planned** (not started), unless marked otherwise.
+
+### Phase 3: Architectural Foundations
+
+| Phase | Scope | Depends on | Done when |
+|---|---|---|---|
+| 3.0 | Security hardening (git `core.fsmonitor`, [R-05](ARCHITECTURE.md#known-architectural-risks-and-findings)), documentation accuracy, reproducible test environment | — | A regression test proves the git hardening; documentation matches the code; the full suite runs reproducibly |
+| 3.1 | Provider-neutral interface and Ollama adapter. Behaviour-neutral: Ollama wire formats move into the adapter | 3.0 | Only the adapter (and local model/setup code) uses `OllamaClient`; all tests pass |
+| 3.2 | Provider configuration and secure credential management; Local Only by default; legacy `[ollama]` config still works | 3.1, [D-002](ARCHITECTURE_DECISIONS.md#d-002-credential-storage) | Old configs load unchanged; secrets are rejected in the config file; cloud needs explicit permission |
+| 3.3 | Streaming and cancellation | 3.1 | Responses stream in the UI; cancelling leaves no orphaned work |
+| 3.4 | Model registry, capability profiles, model selection and provider status in the UI | 3.1, 3.2 | Models can be switched in the UI; verified capabilities are shown per model |
+| 3.5 | Append-only, redacted audit journal | 3.1 | Every model call and tool action is recorded |
+
+### Phase 4: Safety and Execution Infrastructure
+
+| Phase | Scope | Depends on | Done when |
+|---|---|---|---|
+| 4.1 | Configurable permission and policy engine, per-call risk classification, deny by default | 3.2, 3.5 | A model cannot widen its own permissions (tested) |
+| 4.2 | Prompt-injection hardening: project content and tool output treated as untrusted data | 3.1 | Injection fixtures cannot trigger actions |
+| 4.3 | Safe file-writing and editing tools (inside the workspace, race-safe, approval with diff preview) | 4.1, 4.2 | Writes only inside the boundary, only per policy |
+| 4.4 | Changesets, snapshots and rollback (no Git commits) | 4.3 | Any AI change can be reverted exactly |
+| 4.5 | Safe command execution (no shell, allowlist plus approval, scrubbed environment, process-group kill, output limits) | 4.1, 3.5 | A hanging command is stopped cleanly |
+| 4.6 | Optional process isolation (container or OS sandbox) | 4.5 | Optional enhancement |
+
+### Phase 5: Single-Agent Task Execution
+
+| Phase | Scope | Depends on | Done when |
+|---|---|---|---|
+| 5.1 | Structured action channel for models without native tool calling. **Blocked by pending decision [D-001](ARCHITECTURE_DECISIONS.md#d-001-non-native-tool-calling-models)** | 3.1, Phase 4, D-001 | Depends on the decision |
+| 5.2 | Task execution engine: one approved task, scoped context, actions through the executor, changeset | 4.3 – 4.5 | One plan task runs end to end with approvals |
+| 5.3 | Deterministic verification and test execution | 4.5, 5.2 | A task completes only when checks pass, or with a recorded user override |
+
+### Phase 6: External Provider Integration
+
+| Phase | Scope | Depends on | Done when |
+|---|---|---|---|
+| 6.0 | Provider conformance tests and cloud-egress controls (permission, redaction, cost metering) | Phase 3 | No adapter can bypass the egress gate |
+| 6.1 | Anthropic integration | 6.0 | Passes the conformance suite without core changes |
+| 6.2 | OpenAI integration | 6.0 | Same |
+| 6.3 | Google Gemini integration | 6.0 | Same |
+| later | Future providers through the same adapter architecture | 6.0 | Same |
+
+### Phase 7: Intelligent Routing and Escalation
+
+| Phase | Scope | Depends on | Done when |
+|---|---|---|---|
+| 7.1 | Task analysis and provider/model router; prefers local; explainable decisions | 3.4, 5.2 | Every routing decision is recorded with its reasons |
+| 7.2 | Failure classification, retry management and automatic escalation; repeated-failure detection; safe stop and report | 7.1, 5.3, Phase 6 | No endless retry loops (tested) |
+
+### Phase 8: AI Review and Supervision
+
+| Phase | Scope | Depends on | Done when |
+|---|---|---|---|
+| 8.1 | Configurable AI reviewer with structured findings, after deterministic checks | 5.3, 7.1 | Rejections create actionable rework |
+| 8.2 | Configurable AI supervisor (any capable provider) | 8.1, 7.2 | Accept, reject and escalate flows work |
+| 8.3 | Multi-task coordination: sequential first, optional parallel later (disjoint files only) | 8.2 | No conflicting file edits (tested) |
+
+### Phase 9: Autonomy Levels and End-to-End Reliability
+
+| Phase | Scope | Depends on | Done when |
+|---|---|---|---|
+| 9.1 | Suggest-only, approve-each-action, approve-plan and policy-bounded autonomous modes; regression verification; execution reporting; crash recovery and task resumption | Phase 8 | A full request reaches a verified, reported result |
+
+### Phase 10: Distribution
+
+| Phase | Scope | Depends on | Done when |
+|---|---|---|---|
+| 10.1 | PyPI distribution | Stable earlier phases | Published (needs explicit authorization) |
+| 10.2 | Optional Homebrew distribution | 10.1 | Optional enhancement |
+
+## Earlier roadmap mapping
+
+The README's earlier "Planned" list maps to: model selector and provider status → 3.4 · streaming → 3.3 · safety layer → 4.1 – 4.6 · autonomous agents → 5, 7, 8, 9 · external providers → 3.1 and 6 · PyPI and Homebrew → 10.

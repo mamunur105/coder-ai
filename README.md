@@ -6,6 +6,15 @@ CODER AI is an interactive terminal application, built with [Textual](https://te
 
 > **Status: early development (0.1.0.dev0).** CODER AI is not yet published on PyPI or Homebrew. Install it from source as described below.
 
+## Project documentation
+
+CODER AI's long-term goal is a provider-independent, model-agnostic, autonomous multi-provider AI coding platform; today it is a pre-alpha local Ollama terminal. These documents are the source of truth for that direction. Read them before planning or implementing significant architectural work:
+
+- [Project vision](docs/PROJECT_VISION.md): long-term objective, fundamental requirements and safety constraints
+- [Architecture](docs/ARCHITECTURE.md): principles, implementation status and known risks
+- [Architecture decisions](docs/ARCHITECTURE_DECISIONS.md): accepted decisions and decisions pending approval
+- [Roadmap](docs/ROADMAP.md): completed phases and the planned Phases 3 to 10
+
 ## Features
 
 ### Implemented
@@ -28,6 +37,8 @@ CODER AI is an interactive terminal application, built with [Textual](https://te
 - Configurable Ollama host and model, stored outside the repository
 
 ### Planned
+
+The detailed, phased plan is in [docs/ROADMAP.md](docs/ROADMAP.md). In summary:
 
 - Model selector and live provider status in the UI
 - Streaming responses
