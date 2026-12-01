@@ -1,18 +1,29 @@
 # CODER AI
 
-**A local-first AI coding terminal powered by Ollama.**
+**A local-first, cost-efficient, autonomous AI coding platform. Today: a local AI coding terminal powered by Ollama.**
 
 CODER AI is an interactive terminal application, built with [Textual](https://textual.textualize.io/), that pairs you with a coding model running on your own machine through [Ollama](https://ollama.com/). [Qwen2.5-Coder](https://ollama.com/library/qwen2.5-coder) is the recommended default model. By default your code and prompts never leave your computer.
 
 > **Status: early development (0.1.0.dev0).** CODER AI is not yet published on PyPI or Homebrew. Install it from source as described below.
 
+## Project direction
+
+CODER AI aims to do as much software development work as reasonably possible with **local AI models**, to reduce the cost of AI-assisted development without giving up quality, security or control.
+
+- **Local AI is the primary engine.** Suitable local models (through Ollama first) do the work; tools are enabled only for models that pass a capability test.
+- **Premium AI is optional.** When local models are not enough, CODER AI may *ask* to use a premium provider. It never escalates silently, and no paid API usage is ever started automatically.
+- **Claude Code integration (planned) uses the official CLI.** CODER AI will launch your installed `claude` command; you log in through Claude Code itself, with your own account. CODER AI never reads or stores Claude credentials.
+- **No premium subscription is required.** Every core workflow works with local models only.
+
+Most of this is planned, not built: today CODER AI does not edit files, run commands or talk to any premium or cloud provider. See [implementation status](docs/ARCHITECTURE.md#implementation-status).
+
 ## Project documentation
 
-CODER AI's long-term goal is a provider-independent, model-agnostic, autonomous multi-provider AI coding platform; today it is a pre-alpha local Ollama terminal. These documents are the source of truth for that direction. Read them before planning or implementing significant architectural work:
+These version-controlled documents are the source of truth for the project. Read them before planning or implementing significant work:
 
-- [Project vision](docs/PROJECT_VISION.md): long-term objective, fundamental requirements and safety constraints
-- [Architecture](docs/ARCHITECTURE.md): principles, implementation status and known risks
-- [Architecture decisions](docs/ARCHITECTURE_DECISIONS.md): accepted decisions and decisions pending approval
+- [Project vision](docs/PROJECT_VISION.md): product identity, mission, principles, requirements and safety constraints
+- [Architecture](docs/ARCHITECTURE.md): principles, implementation status, target architecture, workflow, data-flow boundaries and known risks
+- [Architecture decisions](docs/ARCHITECTURE_DECISIONS.md): accepted decisions (ADRs) and decisions pending the owner's approval
 - [Roadmap](docs/ROADMAP.md): completed phases and the planned Phases 3 to 10
 
 ## Features
@@ -44,7 +55,9 @@ The detailed, phased plan is in [docs/ROADMAP.md](docs/ROADMAP.md). In summary:
 - Streaming responses
 - Project-aware agents that carry out approved plans: coding, testing and review
 - Safety layer: project-only file access, approval before writes, deletions and risky commands
-- Optional external providers through explicit configuration
+- Optional external providers through explicit configuration, including the official Claude Code CLI with your own login
+- Cost-aware routing that prefers local models and reports premium usage
+- Independent verification before work is reported as done
 - PyPI and Homebrew distribution
 
 ## Requirements
@@ -492,7 +505,37 @@ Only you change task states (`plan task start|done|fail|block|unblock|pause|reop
 
 Plans are saved in the project's private context folder (see [Storage and privacy](#storage-and-privacy)), under `plans/`, separately from conversations, with the same owner-only permissions, atomic writes and handling of corrupted files. Each plan keeps its history: creation, answers, approvals, revisions and task changes. The active plan is resumed when you restart. `coder plan list` lists saved plans, `coder plan use ID` switches, `coder plan export` prints JSON and `coder plan clear` deletes this project's plans (with confirmation). In a folder CODER AI refuses (such as your home folder), plans last only until you quit.
 
+## Contributing and project continuity
+
+Everything a contributor (human or AI coding agent) needs is in this repository. No private conversation history is required.
+
+**Reading order for new contributors:**
+
+1. This README: what exists today and how to run it.
+2. [docs/PROJECT_VISION.md](docs/PROJECT_VISION.md): what CODER AI is for and the rules that never change.
+3. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): implementation status (implemented, partial or planned), target architecture and known risks.
+4. [docs/ARCHITECTURE_DECISIONS.md](docs/ARCHITECTURE_DECISIONS.md): accepted decisions and pending ones.
+5. [docs/ROADMAP.md](docs/ROADMAP.md): the next phase and the order of work.
+
+**Rules that cannot be bypassed** (details in the vision's [non-negotiable safety constraints](docs/PROJECT_VISION.md#non-negotiable-safety-constraints)):
+
+- model text is never executed;
+- no autonomous Git commits or pushes;
+- no external data transfer or paid usage without consent;
+- no credential extraction;
+- no deletion of user-installed models;
+- security tests are never weakened to make code pass.
+
+**Working on the project:**
+
+- **Implement only the current roadmap phase.** Planned features stay unbuilt until their phase. Never implement an option of a decision marked **PENDING USER APPROVAL**.
+- **Propose changes through decision records.** To change the architecture, the roadmap order or an accepted decision, add a pending decision (`D-…`) or a new ADR to [docs/ARCHITECTURE_DECISIONS.md](docs/ARCHITECTURE_DECISIONS.md) and wait for the project owner's approval. Accepted ADRs are superseded by new records, never edited away.
+- **Preserve existing work.** Never delete, overwrite, stash, reset or clean someone else's uncommitted or untracked work. Never rewrite Git history. Commits and pushes happen only when the owner asks for them.
+- **Keep the suite green.** Every change keeps the full test suite passing (see [Development](#development)).
+
 ## Development
+
+Use Python 3.11 or newer in a virtual environment, with the development dependencies installed (`pip install -e ".[dev]"`), then run:
 
 ```bash
 python -m pytest                          # or:
@@ -650,6 +693,10 @@ tests/                             unittest/pytest test suite
 ## Privacy
 
 By default, CODER AI talks only to the Ollama server on your own machine. If you point it at another host, `coder doctor` warns you that prompts will travel over the network, and that includes the project context and conversation memory added to each request. Project context and conversations are stored only in the local data folder described in [Storage and privacy](#storage-and-privacy).
+
+Planned premium integrations (such as the official Claude Code CLI) will send project data only after your explicit consent, will use your own login, and will never start paid API usage automatically. See [ADR-012 to ADR-015](docs/ARCHITECTURE_DECISIONS.md#index).
+
+**Security notice:** until Phase 3.0 is complete, do not start CODER AI inside a Git repository you do not trust. A malicious repository's Git configuration can make the project scan run a program (see [Architecture R-05](docs/ARCHITECTURE.md#known-architectural-risks-and-findings)).
 
 ## License
 
