@@ -51,7 +51,7 @@ Legend: **Implemented** = in code with tests · **Partial** = foundation exists,
 | Command execution, isolation | Planned (4.5, 4.6 optional) | |
 | Actions for models without native tool calling | Pending decision D-001 (5.1) | |
 | Task execution, deterministic verification | Planned (5.2, 5.3) | |
-| Secure Git invocation (untrusted repository configuration) | Planned (3.0) | See R-05 |
+| Secure Git invocation (untrusted repository configuration) | Implemented (3.0, task 1) | `tools/safe_git.py`, tests in `tests/test_git_security.py`. See [Git trust boundary](#git-trust-boundary) |
 | Official CLI adapter: Claude Code (read-only reviewer) | Planned ([ADR-012](ARCHITECTURE_DECISIONS.md#adr-012-official-claude-code-cli-integration)) | Phase placement pending D-005; boundary is the proposed resolution of D-003 (not yet approved). No code exists |
 | Anthropic, OpenAI, Gemini API adapters | Planned (6.x) | Only when explicitly configured. No cloud code exists |
 | Cost-aware routing, escalation, usage reporting | Planned (7.x, [ADR-017](ARCHITECTURE_DECISIONS.md#adr-017-cost-aware-task-routing)) | |
@@ -156,6 +156,32 @@ Defined by [ADR-012](ARCHITECTURE_DECISIONS.md#adr-012-official-claude-code-cli-
 
 All CLI flags must be re-verified against the official documentation of the installed version when the adapter is built.
 
+## Git trust boundary
+
+Implemented in Phase 3.0, task 1 ([ADR-018](ARCHITECTURE_DECISIONS.md#adr-018-repository-git-configuration-is-untrusted)). All Git use goes through `tools/safe_git.py`, which is provider-independent and does not depend on any model, adapter or credentials. Today it offers one fixed, read-only operation (`status`); models can never pass Git arguments.
+
+1. **Discovery without Git:** `.git` folder or file in the project folder or a parent, stopping at a filesystem boundary. Symlinked `.git`, malformed `.git` files and repositories owned by another user are refused. Bare-looking folders are not used.
+2. **Configuration check without Git:** `config` and `config.worktree` are parsed strictly. `[filter]`, `[include]` and `[includeIf]` are refused. Anything unparseable is refused (fail closed).
+3. **Neutralization on every call:**
+   - command-line overrides: `core.fsmonitor=false`, empty `core.hooksPath`, `core.pager=cat`, `submodule.recurse=false`, `protocol.allow=never`;
+   - options: `--no-optional-locks`, `--ignore-submodules=all`;
+   - explicit `GIT_DIR`/`GIT_WORK_TREE`.
+4. **Isolation:**
+   - a complete, fixed environment, with no inherited `GIT_*` variables;
+   - a throwaway `HOME`;
+   - `GIT_CONFIG_NOSYSTEM` and `GIT_CONFIG_GLOBAL` set to the null device.
+5. **Bounded process:**
+   - no shell, its own process group, a deadline and output limits;
+   - the group is killed before the leader is reaped, so a reused process ID cannot be signalled;
+   - a detached child cannot hold the call past the deadline.
+
+Known limits:
+- The check-then-run gap: a concurrent local process could rewrite `.git/config` between the check and the Git run.
+- New Git versions may add configuration that runs programs; the command-line overrides cover only known keys.
+- The user's global Git settings are not applied.
+- Windows is untested; ownership checks and process groups are POSIX only.
+- Future Git operations (diff, log) must add their own overrides, for example `--no-ext-diff`, `--no-textconv` and `--no-show-signature`.
+
 ## Data-flow and approval boundaries
 
 | Boundary | Rule | Enforced by |
@@ -191,7 +217,7 @@ Execution is sequential first. Parallel work is optional and only for tasks with
 | R-02 | Ollama's tool wire format is in core code (`ToolSpec.to_ollama`, `ToolRegistry.ollama_definitions`, `tools/calls.py`) | Tool calling is tied to one provider | 3.1 |
 | R-03 | The context window comes from Ollama `/api/ps` / `/api/show`; structured output uses Ollama's `format`; capability identity uses the Ollama digest; errors are Ollama-specific | Needs provider-neutral contracts for context limits, structured output, capability identity and normalized errors | 3.1, 3.4 |
 | R-04 | The default model `qwen2.5-coder:7b` tested `text_only` with Ollama 0.40.18, so project tools are disabled on the default setup | Native tool calling cannot be assumed for local workers | D-001, 5.1 |
-| R-05 | `get_git_status` runs `git status` with the full process environment and without neutralizing repository-local configuration. It is also called by the automatic project-context scan (`context/project.py`), so it runs when CODER AI starts in a repository, whether or not the model may use tools. Verified on 2026-12-01 in isolated temporary repositories: `core.fsmonitor`, Git filter drivers, a submodule's own configuration, included configuration files and inherited `GIT_CONFIG_*` variables can make git run external programs | **Security (High):** starting CODER AI inside an untrusted repository can run a command chosen by that repository. Until this is fixed, do not start CODER AI in repositories you do not trust | 3.0 |
+| R-05 | `get_git_status` runs `git status` with the full process environment and without neutralizing repository-local configuration. It is also called by the automatic project-context scan (`context/project.py`), so it runs when CODER AI starts in a repository, whether or not the model may use tools. Verified on 2026-12-01 in isolated temporary repositories: `core.fsmonitor`, Git filter drivers, a submodule's own configuration, included configuration files and inherited `GIT_CONFIG_*` variables can make git run external programs | **Security (High):** starting CODER AI inside an untrusted repository could run a command chosen by that repository. **Addressed in Phase 3.0, task 1 (2026-12-02):** Git now runs only through `tools/safe_git.py`. Regression tests in `tests/test_git_security.py` show that plain git runs each marker and CODER AI does not | 3.0 |
 | R-06 | Project excerpts, overview and memory are placed inside the system message (`context/builder.py`, `tools/session.py`) | Prompt injection from project files | 4.2 |
 | R-07 | Tool timeouts cannot stop a worker thread | A command tool could hang or run away | 4.5 |
 | R-08 | Path checks resolve, then use the path | Check/use race (TOCTOU) once writes exist | 4.3 |
@@ -201,9 +227,9 @@ Execution is sequential first. Parallel work is optional and only for tasks with
 | R-12 | The test suite could not be run during the 2026-11-29 investigation (no environment with dependencies). It has since been run on the project owner's macOS machine with Python 3.12 (452 tests passed on the committed code) | A documented, reproducible environment for other contributors is still missing | 3.0 |
 | R-13 | Official CLI agents such as Claude Code have their own tools and read files themselves; project-level CLI configuration (settings, hooks, MCP servers) in an untrusted repository is untrusted input; CLI tools may switch to API-key billing when such a key is in their environment | Bypassing the executor, the egress gate or the "no automatic paid API" rule if launched carelessly. CLI permission modes are vendor-controlled and can change between versions, so they must be re-tested for every supported version | D-003, ADR-012, ADR-014 |
 
-### Known documentation inaccuracies (to fix in Phase 3.0)
+### Known documentation inaccuracies
 
-- README "Known limitations" says each prompt is sent on its own and the model does not see earlier turns. Since Phase 2.7 this is only true when no project context is available (for example, when started in the home folder); otherwise recent conversation history is included.
+- Fixed in Phase 3.0, task 2: README "Known limitations" said each prompt is sent on its own. In fact, recent conversation history is sent with every request launched through `coder`, saved per project, and in refused folders kept in memory only (tests: `test_requests_carry_context_and_history`, `test_persistence_and_resume`, `test_refused_folder_keeps_unsaved_memory`).
 
 ## Invariants every change must keep
 

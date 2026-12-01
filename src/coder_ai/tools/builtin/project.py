@@ -2,17 +2,16 @@
 
 import os
 import shutil
-import subprocess
 from collections import Counter
 from typing import Any
 
 from coder_ai.tools.permissions import PermissionLevel
-from coder_ai.tools.schema import ToolError, ToolSpec
+from coder_ai.tools.safe_git import GIT_TIMEOUT_SECONDS, SafeGit
+from coder_ai.tools.schema import ToolSpec
 from coder_ai.tools.workspace import Workspace
 
 MAX_FILES_COUNTED = 5000
 MAX_STATUS_ENTRIES = 500
-GIT_TIMEOUT_SECONDS = 10.0
 PROJECT_MARKERS = {
     "pyproject.toml": "Python", "setup.py": "Python", "requirements.txt": "Python",
     "package.json": "JavaScript/TypeScript", "Cargo.toml": "Rust", "go.mod": "Go",
@@ -20,11 +19,6 @@ PROJECT_MARKERS = {
     "composer.json": "PHP", "CMakeLists.txt": "C/C++", "Makefile": "Make",
     "Dockerfile": "Docker",
 }
-
-
-def _git_environment() -> dict[str, str]:
-    """Return an environment that keeps git read-only and non-interactive."""
-    return {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
 
 
 class ProjectTools:
@@ -60,31 +54,20 @@ class ProjectTools:
         }
 
     def get_git_status(self, args: dict[str, Any]) -> dict[str, Any]:
-        """Run `git status` read-only and return the branch and changed files."""
-        del args
-        git = shutil.which("git")
-        if git is None:
-            raise ToolError("git is not installed.")
-        command = [git, "-C", str(self.workspace.root), "status", "--porcelain=v1", "--branch",
-                   "--", "."]
-        try:
-            result = subprocess.run(command, capture_output=True, text=True, timeout=GIT_TIMEOUT_SECONDS,
-                                    stdin=subprocess.DEVNULL, env=_git_environment(), check=False)
-        except subprocess.TimeoutExpired as error:
-            raise ToolError(f"git status timed out after {GIT_TIMEOUT_SECONDS:g}s.") from error
-        except OSError as error:
-            raise ToolError(f"Could not run git: {error}") from error
-        if result.returncode != 0:
-            if "not a git repository" in result.stderr.lower():
-                return {"git_repository": False}
-            raise ToolError(f"git status failed: {result.stderr.strip()[:200]}")
+        """Return the branch and changed files through the hardened Git runner.
 
-        lines = result.stdout.splitlines()
-        branch = lines[0][3:] if lines and lines[0].startswith("## ") else None
-        changes = [{"status": line[:2], "path": line[3:]} for line in lines if not line.startswith("## ")]
-        return {"git_repository": True, "branch": branch,
+        Raises a ToolError (GitError or GitSafetyError) when git is missing, fails, or the
+        repository's configuration cannot be trusted; git is then not run at all.
+        """
+        del args
+        status = SafeGit(self.workspace.root, shutil.which("git")).status()
+        if status is None:
+            return {"git_repository": False}
+        changes = status.changes
+        return {"git_repository": True, "branch": status.branch,
                 "changes": changes[:MAX_STATUS_ENTRIES],
-                "truncated": len(changes) > MAX_STATUS_ENTRIES, "clean": not changes}
+                "truncated": status.truncated or len(changes) > MAX_STATUS_ENTRIES,
+                "clean": not changes and not status.truncated}
 
 
 def project_tool_specs(workspace: Workspace) -> list[ToolSpec]:

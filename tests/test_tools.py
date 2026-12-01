@@ -28,6 +28,7 @@ from coder_ai.tools import (
 from coder_ai.tools.builtin import builtin_registry
 from coder_ai.tools.calls import parse_tool_calls
 from coder_ai.tools.capability import CAP_FAILED, CAP_NOT_OBSERVED, CAP_TEXT_ONLY, CAP_VERIFIED
+from coder_ai.tools.safe_git import GitOutput
 from coder_ai.tools.results import (
     STATUS_CANCELLED,
     STATUS_ERROR,
@@ -445,14 +446,22 @@ class WorkspaceSecurityTests(unittest.TestCase):
                 Workspace(folder)
 
     def test_git_status_is_read_only(self) -> None:
-        """Run git without a shell and without taking optional locks."""
-        with mock.patch("coder_ai.tools.builtin.project.subprocess.run") as run:
-            run.return_value = subprocess.CompletedProcess([], 0, "## main\n?? new.txt\n", "")
+        """Run git through the hardened runner, without optional locks or inherited config.
+
+        The no-shell guarantee is checked against the real Popen call in test_git_security.
+        """
+        (self.project / ".git").mkdir()
+        (self.project / ".git" / "config").write_text("[core]\n\tbare = false\n")
+        output = GitOutput(0, b"## main\x00?? new.txt\x00", b"", False)
+        with mock.patch("coder_ai.tools.builtin.project.shutil.which", return_value="/usr/bin/git"), \
+                mock.patch("coder_ai.tools.safe_git.run_bounded", return_value=output) as run:
             content = self.run_tool("get_git_status").content
-        args, kwargs = run.call_args
-        self.assertIn("status", args[0])
-        self.assertNotIn("shell", kwargs)
-        self.assertEqual(kwargs["env"]["GIT_OPTIONAL_LOCKS"], "0")
+        argv, _, env, _ = run.call_args.args
+        self.assertIn("status", argv)
+        self.assertEqual(env["GIT_OPTIONAL_LOCKS"], "0")
+        self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+        self.assertFalse(any(name.startswith("GIT_CONFIG_") and name != "GIT_CONFIG_NOSYSTEM"
+                             and name != "GIT_CONFIG_GLOBAL" for name in env))
         self.assertEqual(content["changes"], [{"status": "??", "path": "new.txt"}])
 
     @unittest.skipUnless(shutil.which("git"), "git is not installed")

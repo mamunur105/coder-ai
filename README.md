@@ -248,7 +248,7 @@ qwen2.5-coder:7b  qwen2   7.6B    Q4_K_M  4.7 GB  32768        completion, tools
 
 `coder models list --json` prints the full inventory (`schema_version: 1`) for scripts and future tools. `coder doctor` also reports the CLI version and the configured model's capabilities.
 
-**Local-first:** CODER AI talks only to the configured Ollama endpoint (local by default) and only reads from it: `/api/version`, `/api/tags` and `/api/show`. It contacts no other service and sends no project files or code. Models marked as Ollama Cloud models are flagged `(cloud)`.
+**Local-first:** `coder models` talks only to the configured Ollama endpoint (local by default) and only reads from it: `/api/version`, `/api/tags` and `/api/show`. It contacts no other service and sends no project files or code. (Chat and planning send your messages and project context to that same Ollama endpoint through `/api/chat`.) Models marked as Ollama Cloud models are flagged `(cloud)`.
 
 ## Model compatibility and recommendation
 
@@ -320,7 +320,7 @@ When you start `coder` inside a project folder, the model can use a small set of
 | `get_project_structure` | Shows a depth-limited tree of the project |
 | `get_file_metadata` | Size, type and modification time, without reading content |
 | `get_project_info` | Project type, main project files and common file extensions |
-| `get_git_status` | Branch and changed files, using `git status` read-only |
+| `get_git_status` | Branch and changed files, using `git status` read-only through the hardened Git runner (see [Git safety](#git-safety)) |
 
 No tool can create, change or delete files, run commands or use the network yet.
 
@@ -382,7 +382,28 @@ The approval dialog shows the tool, permission level, action, target, arguments 
 - Symlinks pointing outside the project are refused. Folder walks never follow symlinks.
 - Dependency and tool folders (`.git`, `node_modules`, `.venv*`, `__pycache__`, `dist`, `build` and similar) are skipped.
 - Likely secrets are never read or searched: `.env*`, private keys (`*.pem`, `*.key`, `id_rsa*`, ...), `.netrc`, `.npmrc`, `.pypirc`, `credentials*`, `secrets*`, Terraform state, and anything inside `.git`, `.ssh`, `.aws`, `.gnupg`, `.kube` or `.docker`.
-- `get_git_status` runs git without a shell, non-interactively and with optional locks disabled, so it does not write to the repository.
+- `get_git_status` runs git only through the hardened Git runner described below.
+
+### Git safety
+
+CODER AI runs exactly one Git operation: a read-only `git status`. It is used by the `get_git_status` tool and by the automatic project scan when CODER AI starts. A repository's own configuration is **untrusted**, because it can name programs for Git to run. Without precautions, simply starting CODER AI inside a malicious repository could run such a program. `src/coder_ai/tools/safe_git.py` therefore applies these rules:
+
+- **The repository is found without running Git.** CODER AI looks for a `.git` folder or `.git` file in the project folder and its parents, stopping at a filesystem boundary. A folder that merely looks like a bare repository is not used. A `.git` symlink, a malformed `.git` file, or a repository owned by another user is refused.
+- **Repository configuration is checked without running Git.** The files `config` and `config.worktree` are read by a strict parser. Repositories that use `[filter …]` (clean, smudge or process filter programs), `[include]` or `[includeIf …]` are **refused**. Any configuration the parser cannot read is refused as well.
+- **Other known settings that could make `git status` run a program are switched off** on every call:
+  - **Configuration overrides:** `core.fsmonitor=false`, an empty hooks path, no pager, `submodule.recurse=false`, `protocol.allow=never`.
+  - **Command options:** `--no-optional-locks`, `--ignore-submodules=all`.
+  - **Explicit work tree:** the repository is passed through `GIT_DIR` and `GIT_WORK_TREE`, so `core.worktree` cannot redirect Git elsewhere.
+- **Minimal environment.** Git gets a fixed set of variables and nothing inherited, so no `GIT_CONFIG_*`, `GIT_DIR`, `GIT_EXTERNAL_DIFF`, `GIT_TRACE` and so on. It also gets a throwaway home folder, and system and global Git configuration are disabled (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL`).
+- **Bounded process.** Git runs without a shell, in its own process group, with a 10-second deadline and a 4 MiB output limit. The whole process group is killed afterwards, and a call returns at most about 2 seconds after the deadline, even if a detached child keeps the output open.
+- **What happens when a repository is refused or Git fails:** Git is not run (or is stopped). The tool returns an error that names the reason, never configuration values or paths outside the project. The project scan records "Git status unavailable: …" and everything else keeps working.
+
+Consequences you may notice:
+- Your personal and system Git settings (for example a global ignore file or `core.autocrlf`) are not applied, so the reported status can differ slightly from your own `git status`.
+- Repositories that define filters locally (for example Git LFS installed with `--local`) show no Git status in CODER AI.
+- Changes inside submodules are not reported.
+
+The regression tests for these rules are in `tests/test_git_security.py` (see [Development](#development)).
 
 ### Limits per assistant turn
 
@@ -418,7 +439,7 @@ Scans are bounded: at most 5,000 files, 12 folder levels, 256 KiB read per file,
 
 ### Freshness and refresh
 
-The index is saved and reused. A refresh re-reads only new or changed files (by size and modification time) and reports added, modified, deleted and renamed files (renames are detected by content hash). CODER AI refreshes automatically when the index is more than 5 minutes old, when a file it quotes has changed since the last scan, or on startup. File excerpts are always read from disk at request time, so quoted code is current. Use `/refresh` or `coder context refresh` to rescan now; `--full` re-reads everything.
+The index is saved and reused. A refresh re-reads only new or changed files (by size and modification time) and reports added, modified, deleted and renamed files (renames are detected by content hash). CODER AI refreshes automatically when the index is more than 5 minutes old, or when a file it quotes has changed since the last scan; at startup it rescans only if the saved index is missing or older than 5 minutes. File excerpts are always read from disk at request time, so quoted code is current. Use `/refresh` or `coder context refresh` to rescan now; `--full` re-reads everything.
 
 ### What each request contains
 
@@ -544,6 +565,12 @@ python -m unittest discover -s tests -v
 
 The tests mock Ollama and do not need network access or any external account.
 
+The Git security regression tests run only in temporary folders, with harmless marker scripts. For each attack, a control step shows that plain git runs the marker, and the test then checks that CODER AI does not. They need git and a POSIX system and are skipped otherwise. To run only them:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python -m pytest -q -p no:cacheprovider tests/test_git_security.py
+```
+
 ## Project structure
 
 ```
@@ -594,6 +621,7 @@ src/coder_ai/
 │   ├── validation_store.py        Saved results per model build
 │   ├── readiness.py               Hardware fit plus tool-test results per model
 │   ├── workspace.py               Project boundary, ignored and sensitive files
+│   ├── safe_git.py                Hardened, bounded read-only Git runner (untrusted repositories)
 │   └── builtin/                   Read-only built-in tools
 ├── models/                        Ollama detection and read-only model inventory
 │   ├── ollama.py                  CLI and service/API detection
@@ -621,7 +649,7 @@ tests/                             unittest/pytest test suite
 
 ## Known limitations
 
-- Each prompt is sent on its own; the model does not yet see earlier turns.
+- Conversation history is kept per project and sent with each request, but only the newest messages that fit the context window are included (older ones are dropped, not summarized), and each conversation keeps at most 200 messages. In a refused folder (your home folder or the filesystem root) history is kept in memory only and lost when you quit. See [Conversation memory](#conversation-memory).
 - Responses arrive all at once rather than streaming.
 - External supervisors are not implemented yet; the status line always shows "External Supervisor: Not configured".
 - When no native clipboard tool is found, copying relies on the terminal's OSC 52 support, which some terminals block.
@@ -696,7 +724,7 @@ By default, CODER AI talks only to the Ollama server on your own machine. If you
 
 Planned premium integrations (such as the official Claude Code CLI) will send project data only after your explicit consent, will use your own login, and will never start paid API usage automatically. See [ADR-012 to ADR-015](docs/ARCHITECTURE_DECISIONS.md#index).
 
-**Security notice:** until Phase 3.0 is complete, do not start CODER AI inside a Git repository you do not trust. A malicious repository's Git configuration can make the project scan run a program (see [Architecture R-05](docs/ARCHITECTURE.md#known-architectural-risks-and-findings)).
+Git status is read through a hardened runner designed not to run programs named in a repository's configuration (known limits are listed in [Architecture: Git trust boundary](docs/ARCHITECTURE.md#git-trust-boundary)), and it does not inherit your Git environment or configuration. Repositories it cannot trust get no Git status (see [Git safety](#git-safety) and [Architecture R-05](docs/ARCHITECTURE.md#known-architectural-risks-and-findings)).
 
 ## License
 

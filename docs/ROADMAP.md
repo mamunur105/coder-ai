@@ -27,7 +27,7 @@ Status of every phase below: **Planned** (not started), unless marked otherwise.
 
 | Phase | Scope | Depends on | Done when |
 |---|---|---|---|
-| 3.0 | Security hardening (git `core.fsmonitor`, [R-05](ARCHITECTURE.md#known-architectural-risks-and-findings)), documentation accuracy, reproducible test environment | — | A regression test proves the git hardening; documentation matches the code; the full suite runs reproducibly |
+| 3.0 | **In progress.** Security hardening (git `core.fsmonitor`, [R-05](ARCHITECTURE.md#known-architectural-risks-and-findings)): **done** in task 1, 2026-12-02 ([ADR-018](ARCHITECTURE_DECISIONS.md#adr-018-repository-git-configuration-is-untrusted)). Documentation accuracy and reproducible test environment: open | — | A regression test proves the git hardening; documentation matches the code; the full suite runs reproducibly |
 | 3.1 | Provider-neutral interface and Ollama adapter. Behaviour-neutral: Ollama wire formats move into the adapter | 3.0 | Only the adapter (and local model/setup code) uses `OllamaClient`; all tests pass |
 | 3.2 | Provider configuration and secure credential management; Local Only by default; legacy `[ollama]` config still works | 3.1, [D-002](ARCHITECTURE_DECISIONS.md#d-002-credential-storage) | Old configs load unchanged; secrets are rejected in the config file; cloud needs explicit permission |
 | 3.3 | Streaming and cancellation | 3.1 | Responses stream in the UI; cancelling leaves no orphaned work |

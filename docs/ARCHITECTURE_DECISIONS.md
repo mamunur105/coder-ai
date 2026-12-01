@@ -25,6 +25,7 @@
 | [ADR-015](#adr-015-explicit-consent-for-external-data-transfer) | Explicit consent for external data transfer | Accepted, 2026-12-01 |
 | [ADR-016](#adr-016-independent-verification-and-definition-of-done) | Independent verification and definition of done | Accepted, 2026-12-01 |
 | [ADR-017](#adr-017-cost-aware-task-routing) | Cost-aware task routing | Accepted as an architectural goal, 2026-12-01 |
+| [ADR-018](#adr-018-repository-git-configuration-is-untrusted) | Repository Git configuration is untrusted | Implemented (Phase 3.0, task 1), 2026-12-02 |
 | [D-001](#d-001-non-native-tool-calling-models) | Non-native tool-calling models | **PENDING USER APPROVAL** |
 | [D-002](#d-002-credential-storage) | Credential storage | **PENDING USER APPROVAL** |
 | [D-003](#d-003-tool-and-data-boundary-for-official-cli-agents) | Tool and data boundary for official CLI agents such as Claude Code | **PROPOSED RESOLUTION** (read-only reviewer); pending final approval |
@@ -169,6 +170,25 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
 - **Consequences:**
   - Usage and cost reporting must clearly separate **measured** usage (as reported by a provider) from **estimates**. CODER AI never invents token savings or cost figures.
   - Security and verification are never traded for lower usage.
+
+### ADR-018: Repository Git configuration is untrusted
+
+- **Status:** Implemented (Phase 3.0, task 1), 2026-12-02. Its requirements were set by the project owner's Phase 3.0 task 1 instructions: controlled executable, no shell, minimal environment, no global or system configuration, reject or neutralize program-running configuration, bounded process, fail closed, no weakening of the project boundary.
+- **Context:** R-05. A repository's configuration can name programs for Git to run (fsmonitor, filter drivers, hooks, submodule configuration) or include other files. Because the project scan runs `git status` at startup, a malicious repository could run a program without any model involvement.
+- **Decision:**
+  - All Git use goes through one hardened runner (`tools/safe_git.py`) exposing fixed, read-only operations; models never pass Git arguments.
+  - Repository configuration is inspected without running Git:
+    - `[filter]`, `[include]` and `[includeIf]` are refused;
+    - anything unparseable is refused.
+  - Other program-running settings are neutralized on every call.
+  - Git runs with a complete, fixed environment, no system or global configuration, an explicit `GIT_DIR`/`GIT_WORK_TREE`, and a bounded process lifecycle.
+  - When trust cannot be established, Git is not run and the caller gets an error naming the reason.
+- **Consequences:**
+  - The user's personal Git settings are not applied.
+  - Repositories with local filter drivers get no Git status.
+  - Submodule changes are not reported.
+  - Future Git operations must use this runner and add their own operation-specific overrides.
+  - Limitations are listed in [Architecture: Git trust boundary](ARCHITECTURE.md#git-trust-boundary).
 
 ## Pending decisions
 
