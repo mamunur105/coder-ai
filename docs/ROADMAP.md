@@ -68,7 +68,7 @@ Status of every phase below: **Planned** (not started), unless marked otherwise.
 | Phase | Scope | Depends on | Done when |
 |---|---|---|---|
 | 7.1 | Task analysis and provider/model router; prefers local; explainable decisions | 3.4, 5.2 | Every routing decision is recorded with its reasons |
-| 7.2 | Failure classification, retry management and automatic escalation; repeated-failure detection; safe stop and report | 7.1, 5.3, Phase 6 | No endless retry loops (tested) |
+| 7.2 | Failure classification, retry management and Controlled Escalation (automatic only between configured local models; external escalation only with explicit permission, [ADR-011](ARCHITECTURE_DECISIONS.md#adr-011-optional-premium-escalation-with-explicit-permission)); repeated-failure detection; safe stop and report | 7.1, 5.3, Phase 6 | No endless retry loops (tested) |
 
 ### Phase 8: AI Review and Supervision
 

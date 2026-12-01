@@ -52,7 +52,7 @@ Legend: **Implemented** = in code with tests · **Partial** = foundation exists,
 | Actions for models without native tool calling | Pending decision D-001 (5.1) | |
 | Task execution, deterministic verification | Planned (5.2, 5.3) | |
 | Secure Git invocation (untrusted repository configuration) | Planned (3.0) | See R-05 |
-| Official CLI adapter: Claude Code | Planned ([ADR-012](ARCHITECTURE_DECISIONS.md#adr-012-official-claude-code-cli-integration)) | Phase placement pending D-005; tool and data boundary pending D-003. No code exists |
+| Official CLI adapter: Claude Code (read-only reviewer) | Planned ([ADR-012](ARCHITECTURE_DECISIONS.md#adr-012-official-claude-code-cli-integration)) | Phase placement pending D-005; boundary is the proposed resolution of D-003 (not yet approved). No code exists |
 | Anthropic, OpenAI, Gemini API adapters | Planned (6.x) | Only when explicitly configured. No cloud code exists |
 | Cost-aware routing, escalation, usage reporting | Planned (7.x, [ADR-017](ARCHITECTURE_DECISIONS.md#adr-017-cost-aware-task-routing)) | |
 | Reviewer, supervisor, multi-task coordination | Planned (8.x) | |
@@ -124,9 +124,12 @@ Defined by [ADR-017](ARCHITECTURE_DECISIONS.md#adr-017-cost-aware-task-routing).
 
 1. **Filter:** keep only providers and models whose verified capabilities fit the task (tool calling, structured output, context size) and that the user permits (Local Only by default).
 2. **Prefer local:** rank local models by verified capability, task complexity, reliability, latency and hardware fit.
-3. **Retry locally:** use local retries or another local model within configured limits; repeated identical failures stop the loop.
-4. **Propose escalation:** if local work is not adequate, propose a premium provider with the reason and the data categories involved. It runs only with explicit permission (ADR-011; scope pending D-004).
-5. **Fall back safely:** if premium access is unavailable or refused, continue locally or stop and report.
+3. **Retry locally:** use local retries or another configured local model within the user's policy and configured limits; repeated identical failures stop the loop.
+4. **Controlled Escalation:**
+   - If local work is not adequate, propose a premium provider, explaining which provider, why, and exactly what information (files, diffs, prompts, logs, test output) would be transferred.
+   - It runs only with explicit permission ([ADR-011](ARCHITECTURE_DECISIONS.md#adr-011-optional-premium-escalation-with-explicit-permission)). The proposed scope is one approval per escalation, covering only the described task and transfer ([D-004](ARCHITECTURE_DECISIONS.md#d-004-granularity-of-escalation-permission)).
+   - Approving a project, plan or task is never premium permission.
+5. **Fall back safely:** if premium access is denied, cancelled or unavailable (including usage limits), continue locally or stop and report the limitation, never falling back to paid API usage.
 6. **Record:** every decision and its reasons, plus usage, marked as measured (reported by the provider) or estimated.
 
 ## Official CLI adapters and the Claude Code boundary (planned)
@@ -135,13 +138,19 @@ Defined by [ADR-012](ARCHITECTURE_DECISIONS.md#adr-012-official-claude-code-cli-
 
 - **Detection:** CODER AI looks for the official `claude` executable and reports whether it is available. Login status is learned only from the CLI's own behaviour and output, never by reading its files or Keychain.
 - **Authentication boundary:** the user logs in with Claude Code's official flow. CODER AI launches the CLI normally so the existing login is used. CODER AI never sees a password, token or Keychain entry.
+- **Role:** initially a **read-only reviewer only**, never an autonomous developer of the project. This is the proposed resolution of [D-003](ARCHITECTURE_DECISIONS.md#d-003-tool-and-data-boundary-for-official-cli-agents), not yet formally approved and not implemented. The review integration must not intentionally let Claude Code modify project files, run arbitrary project commands or bypass CODER AI's approvals. A write-capable integration would need its own decision record, threat model and owner approval.
 - **Invocation:**
   - Non-interactive mode (`claude -p`), argument arrays, an explicit working directory, timeouts, output limits, no session persistence where available.
-  - The most restrictive permission settings that fit the task; read-only for reviews.
+  - Only officially documented permission controls.
   - Never `--bare` for subscription use, because that mode uses API-key authentication only.
+- **Restrictions are tested, not assumed:**
+  - The actual behaviour of the chosen permission settings must be verified by tests against the installed CLI version before CODER AI relies on it. `--permission-mode plan`, or any other single option, is not assumed to guarantee read-only behaviour.
+  - If review-only behaviour cannot be ensured reliably, the integration stays disabled.
 - **Environment:** a controlled environment that does not pass API-key variables (such as `ANTHROPIC_API_KEY`) unless the user explicitly configured API billing, so subscription use can never silently become API billing.
 - **Untrusted project configuration:** project-level Claude Code settings, hooks and MCP server definitions in the repository are not loaded for CODER AI's calls.
-- **Tool and data boundary:** pending [D-003](ARCHITECTURE_DECISIONS.md#d-003-tool-and-data-boundary-for-official-cli-agents). The recommended default is a prompt-only reviewer: built-in tools disabled, with CODER AI building a redacted review packet.
+- **Tool and data boundary:**
+  - The recommended first implementation is a prompt-only reviewer: built-in tools disabled, with CODER AI building a redacted review packet that the user sees and approves.
+  - Project context, secrets, environment variables and sensitive files are never transferred without informed consent.
 - **Limits:** subscription usage limits belong to the provider. When the CLI reports a limit or is unavailable, the router marks it unavailable and continues locally. There is no automatic API fallback.
 - **Distribution:** no shared credentials, and no proxying of one user's subscription to other users.
 
@@ -190,7 +199,7 @@ Execution is sequential first. Parallel work is optional and only for tasks with
 | R-10 | No write tools, command execution, rollback, task execution, reviewer, supervisor or routing exist | The vision depends on several missing layers; the roadmap orders them by dependency | 4–8 |
 | R-11 | Cloud handoffs will contain project content | Sensitive data must be redacted and egress explicitly permitted | 6.0 |
 | R-12 | The test suite could not be run during the 2026-11-29 investigation (no environment with dependencies). It has since been run on the project owner's macOS machine with Python 3.12 (452 tests passed on the committed code) | A documented, reproducible environment for other contributors is still missing | 3.0 |
-| R-13 | Official CLI agents such as Claude Code have their own tools and read files themselves; project-level CLI configuration (settings, hooks, MCP servers) in an untrusted repository is untrusted input; CLI tools may switch to API-key billing when such a key is in their environment | Bypassing the executor, the egress gate or the "no automatic paid API" rule if launched carelessly | D-003, ADR-012, ADR-014 |
+| R-13 | Official CLI agents such as Claude Code have their own tools and read files themselves; project-level CLI configuration (settings, hooks, MCP servers) in an untrusted repository is untrusted input; CLI tools may switch to API-key billing when such a key is in their environment | Bypassing the executor, the egress gate or the "no automatic paid API" rule if launched carelessly. CLI permission modes are vendor-controlled and can change between versions, so they must be re-tested for every supported version | D-003, ADR-012, ADR-014 |
 
 ### Known documentation inaccuracies (to fix in Phase 3.0)
 

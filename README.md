@@ -11,8 +11,8 @@ CODER AI is an interactive terminal application, built with [Textual](https://te
 CODER AI aims to do as much software development work as reasonably possible with **local AI models**, to reduce the cost of AI-assisted development without giving up quality, security or control.
 
 - **Local AI is the primary engine.** Suitable local models (through Ollama first) do the work; tools are enabled only for models that pass a capability test.
-- **Premium AI is optional.** When local models are not enough, CODER AI may *ask* to use a premium provider. It never escalates silently, and no paid API usage is ever started automatically.
-- **Claude Code integration (planned) uses the official CLI.** CODER AI will launch your installed `claude` command; you log in through Claude Code itself, with your own account. CODER AI never reads or stores Claude credentials.
+- **Premium AI is optional (Controlled Escalation).** Local models may be switched automatically under your policy. When they are not enough, CODER AI may *ask* to use a premium provider, explaining what would be sent and why. It never escalates silently, approving a plan never counts as premium permission, and no paid API usage is ever started automatically.
+- **Claude Code integration (planned) uses the official CLI.** CODER AI will launch your installed `claude` command; you log in through Claude Code itself, with your own account. CODER AI never reads or stores Claude credentials. The integration will initially act only as a read-only reviewer, and it stays disabled if that restriction cannot be verified.
 - **No premium subscription is required.** Every core workflow works with local models only.
 
 Most of this is planned, not built: today CODER AI does not edit files, run commands or talk to any premium or cloud provider. See [implementation status](docs/ARCHITECTURE.md#implementation-status).

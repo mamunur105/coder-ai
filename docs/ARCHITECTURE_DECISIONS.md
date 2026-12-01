@@ -2,7 +2,7 @@
 
 > Canonical decision record. Related: [Vision](PROJECT_VISION.md) · [Architecture](ARCHITECTURE.md) · [Roadmap](ROADMAP.md)
 >
-> Statuses: **Accepted** = approved by the project owner · **Implemented** = accepted and in code · **PENDING USER APPROVAL** = not decided; do not implement either option. A decision is only approved when the project owner says so; record the date here when that happens. To change an accepted decision, add a new record that supersedes it.
+> Statuses: **Accepted** = approved by the project owner · **Implemented** = accepted and in code · **PROPOSED RESOLUTION** = the project owner has stated a direction, but the decision is not yet formally approved; nothing may be implemented on its basis, and the owner records the approval date to accept it · **PENDING USER APPROVAL** = not decided; do not implement either option. A decision is only approved when the project owner says so; record the date here when that happens. To change an accepted decision, add a new record that supersedes it.
 
 ## Index
 
@@ -27,11 +27,11 @@
 | [ADR-017](#adr-017-cost-aware-task-routing) | Cost-aware task routing | Accepted as an architectural goal, 2026-12-01 |
 | [D-001](#d-001-non-native-tool-calling-models) | Non-native tool-calling models | **PENDING USER APPROVAL** |
 | [D-002](#d-002-credential-storage) | Credential storage | **PENDING USER APPROVAL** |
-| [D-003](#d-003-tool-and-data-boundary-for-official-cli-agents) | Tool and data boundary for official CLI agents such as Claude Code | **PENDING USER APPROVAL** |
-| [D-004](#d-004-granularity-of-escalation-permission) | Granularity of escalation permission | **PENDING USER APPROVAL** |
-| [D-005](#d-005-roadmap-alignment-with-the-cost-aware-priority-sequence) | Roadmap alignment with the cost-aware priority sequence | **PENDING USER APPROVAL** |
+| [D-003](#d-003-tool-and-data-boundary-for-official-cli-agents) | Tool and data boundary for official CLI agents such as Claude Code | **PROPOSED RESOLUTION** (read-only reviewer); pending final approval |
+| [D-004](#d-004-granularity-of-escalation-permission) | Granularity of escalation permission | **PROPOSED RESOLUTION** (separate approval per escalation); pending final approval |
+| [D-005](#d-005-roadmap-alignment-with-the-cost-aware-priority-sequence) | Roadmap alignment with the cost-aware priority sequence | **PENDING USER APPROVAL** (roadmap order unchanged) |
 
-ADR-009 to ADR-017 were approved by the project owner in the product-direction alignment of 2026-12-01. None of them is implemented yet. They refine ADR-001, ADR-002 and ADR-008 and do not supersede any earlier decision. Where the new direction conflicts with an existing decision or with the roadmap order, the conflict is recorded as a pending decision (D-003 to D-005) instead of being resolved here.
+ADR-009 to ADR-017 were approved by the project owner in the product-direction alignment of 2026-12-01. None of them is implemented yet. They refine ADR-001, ADR-002 and ADR-008 and do not supersede any earlier decision. Where the new direction conflicts with an existing decision or with the roadmap order, the conflict is recorded as a pending decision (D-003 to D-005) instead of being resolved here. On 2026-12-01 the owner also stated proposed resolutions for D-003 and D-004; they are recorded below and remain unapproved until the owner formally approves them.
 
 ## Accepted decisions
 
@@ -96,9 +96,14 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
 
 ### ADR-011: Optional premium escalation with explicit permission
 
-- **Status:** Accepted, 2026-12-01. Not yet implemented (routing and escalation are Phase 7). The scope of a permission is pending decision D-004.
-- **Decision:** Escalation to a premium or cloud provider is optional and never silent. CODER AI may *propose* escalation (for example for complex debugging, difficult architecture decisions, security-sensitive review, repeated local failures or final independent verification), but it requires the user's explicit permission before any external escalation. Retries and switches between local models may happen automatically within configured limits. When premium access is unavailable (not installed, not logged in, usage limit reached, not permitted), CODER AI continues with local models or stops safely and reports.
-- **Consequences:** Clarifies requirement 6 of the [vision](PROJECT_VISION.md): "automatic escalation" applies between local models; external escalation needs permission.
+- **Status:** Accepted, 2026-12-01 ("Controlled Escalation"). Not yet implemented (routing and escalation are Phase 7). The scope of one permission is decided by D-004 (proposed resolution recorded there).
+- **Decision (Controlled Escalation):**
+  - Automatic routing, retries and switches between **configured local models** are permitted under the user's configured policy.
+  - Escalation to Claude Code or any other premium or external provider is optional, never silent, and requires the user's **explicit permission**. CODER AI may *propose* escalation, for example for complex debugging, difficult architecture decisions, security-sensitive review, repeated local failures or final independent verification.
+  - **Before asking**, CODER AI explains which provider would be used, why, and what information would be transferred (for example which files, diffs, prompts, logs or test output).
+  - **General approvals are not premium permission.** Approving a project, a plan or a task does not permit premium usage or external transfer.
+  - **If permission is denied, cancelled or unavailable** (not installed, not logged in, usage limit reached), CODER AI continues with local models or stops safely and reports the limitation. It never falls back to paid API usage (ADR-014).
+- **Consequences:** Defines requirement 6 of the [vision](PROJECT_VISION.md). The term is "Controlled Escalation", never unrestricted automatic escalation.
 
 ### ADR-012: Official Claude Code CLI integration
 
@@ -108,8 +113,8 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
   - CODER AI supports an **official CLI adapter** category alongside model/API adapters. The first planned CLI adapter is Claude Code.
   - CODER AI detects whether the official `claude` executable is installed and launches it as a subprocess, using its documented non-interactive mode (`claude -p`) where appropriate.
   - The user logs in through Claude Code's own official flow. CODER AI reuses the existing login only by launching the official CLI normally.
-  - Invocation uses argument arrays (never a shell), an explicit working directory, timeouts, output limits and the most restrictive documented permission settings that fit the task. Review tasks prefer a read-only workflow (for example `--permission-mode plan` and denied write or execution tools), and higher-risk reviews may use an isolated worktree.
-  - Claude Code must never silently modify the working project during a review-only task.
+  - Invocation uses argument arrays (never a shell), an explicit working directory, timeouts, output limits and only officially documented permission controls, set as restrictively as the task allows.
+  - The initial integration is a **read-only reviewer only** (D-003, proposed resolution). Claude Code must never silently modify the working project.
   - CODER AI owns the CLI integration; **Claude Code owns authentication and the subscription**.
   - Each user uses their own installation and account. CODER AI never shares credentials or proxies one user's subscription to others.
   - CODER AI cannot bypass, extend or reset subscription usage limits and does not promise that a given plan includes any particular CLI usage. The provider's current terms and documentation decide.
@@ -171,58 +176,92 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
 
 - **Status:** **PENDING USER APPROVAL.** Do not implement either option. Blocks Phase 5.1.
 - **Date approved:** (not approved)
-- **Context:** The default local model `qwen2.5-coder:7b` writes tool calls as plain text, so it tests `text_only` and cannot act under ADR-003. The vision makes Ollama the primary local worker where it is suitable. The same model reliably produces schema-constrained JSON for planning through Ollama's structured output.
+- **Architectural question:** May a local model that cannot make *native* structured tool calls still propose actions, and if so, through which channel?
+- **Context:** The default local model `qwen2.5-coder:7b` writes tool calls as plain text, so it tests `text_only` and cannot act under ADR-003. ADR-010 makes local models the primary development engine, so on the default setup the decision determines whether local-first development can act at all. The same model reliably produces schema-constrained JSON for planning through Ollama's structured output.
 
 | Option | Description | Advantages | Disadvantages |
 |---|---|---|---|
-| **A: Structured action channel** | Models without native tool calling propose actions as schema-constrained structured output. Every action passes through the central validator, permission engine and approval mechanism, exactly like a native tool call. | Weaker local models can do real work; supports local-first; reuses a mechanism already proven in planning | Relaxes the "native tool calls only" stance; needs careful schema design and tests; weaker models may propose poorer actions (mitigated by verification and escalation) |
-| **B: Native tool calling only** | Only models that pass the native tool-call test may execute actions. Others stay limited to chat and planning. | Simplest; keeps the current rule unchanged | The default local setup cannot act; more work escalates to cloud or needs a different local model |
+| **A: Structured action channel** | Models without native tool calling propose actions as schema-constrained structured output. Every action passes through the central validator, permission engine and approval mechanism, exactly like a native tool call. | Weaker local models can do real work; supports local-first (ADR-009, ADR-010); reuses a mechanism already proven in planning | Relaxes the "native tool calls only" stance; needs careful schema design and tests; weaker models may propose poorer actions (mitigated by verification and approvals) |
+| **B: Native tool calling only** | Only models that pass the native tool-call test may execute actions. Others stay limited to chat and planning. | Simplest; keeps the current rule unchanged | The default local setup cannot act; more work needs a different local model or premium escalation, which works against ADR-009 |
 
-- **Investigation recommendation:** Option A. **Not confirmed by the project owner.**
+- **Security implications:**
+  - Option A adds a second way for a model to propose actions. It is safe only if:
+    - the channel is a schema-constrained structured-output request made explicitly by CODER AI, never text parsed out of an ordinary reply;
+    - its output is validated as strictly as a native call;
+    - it converges into the same `ToolCall` objects before the executor, so there is still one execution path.
+  - Prompt injection is not made worse by the channel itself, because approval, policy and workspace limits apply either way.
+  - Because ADR-003 says JSON inside text is never parsed into actions, Option A needs a superseding ADR that draws this line precisely.
+- **Privacy implications:** None. Both options are local.
+- **Maintainability implications:** Option A needs a capability test for structured action output per model build (ADR-004) and conformance tests in the provider interface (3.1). Option B needs nothing new.
+- **Recommendation:** Option A. Local-first development (ADR-010) is not achievable on the default setup without it, and its risks are controlled by the existing executor and approvals. It also needs a superseding ADR for ADR-003's wording and a structured-output capability test. **Not confirmed by the project owner.**
 
 ### D-002: Credential storage
 
 - **Status:** **PENDING USER APPROVAL.** Do not implement either option. Affects Phase 3.2.
 - **Date approved:** (not approved)
-- **Context:** Cloud providers need API keys. The config file must never contain secrets.
+- **Architectural question:** Where does CODER AI keep credentials that *it* needs, such as API keys for explicitly configured cloud API providers?
+- **Context:** The config file must never contain secrets. Official CLI adapters such as Claude Code need no credential storage in CODER AI, because the CLI keeps its own login (ADR-012, ADR-013). D-002 therefore applies only to API keys for providers the user explicitly configures. With Local Only as the default and no API provider planned before Phase 6, nothing needs this storage yet.
 
 | Option | Description | Advantages | Disadvantages |
 |---|---|---|---|
 | **A: OS keychain + environment variable fallback** | Store keys in the operating system's credential store where available; fall back to environment variables | Keys encrypted at rest; easier for interactive users | Adds a dependency (a new dependency needs approval); platform differences; headless Linux may have no keychain |
 | **B: Environment variables only** | Read keys only from environment variables | No new dependency; simple; works in CI and containers | Keys often end up in shell profiles in plain text; less convenient |
 
-- **Investigation recommendation:** Option A. **Not confirmed by the project owner.**
-- **Note (2026-12-01):** Official CLI adapters such as Claude Code need no credential storage in CODER AI, because the CLI keeps its own login (ADR-012, ADR-013). D-002 applies only to credentials CODER AI itself would hold, such as cloud API keys.
+- **Security implications:**
+  - Keys in environment variables are inherited by every child process unless each launcher scrubs its environment. For example, an `ANTHROPIC_API_KEY` reaching the Claude Code CLI could turn subscription use into API billing (ADR-014).
+  - Whatever the option, every subprocess launcher (Git, commands, CLI adapters) must pass a minimal, explicit environment.
+  - With Option A, CODER AI may access only entries that it created itself, never another tool's entries (ADR-013).
+- **Privacy implications:** Keys must never appear in logs, audit records, error messages or anything sent to a provider.
+- **Maintainability implications:** Option A adds a dependency and per-platform behaviour; Option B adds none.
+- **Recommendation:** Option A, combined with scrubbed child-process environments in both options. The decision can wait until an API provider is actually scheduled (Phase 3.2 at the earliest). **Not confirmed by the project owner.**
 
 ### D-003: Tool and data boundary for official CLI agents
 
-- **Status:** **PENDING USER APPROVAL.** Do not implement either option. Blocks the Claude Code CLI adapter (ADR-012).
+- **Status:** **PROPOSED RESOLUTION**, stated by the project owner on 2026-12-01; pending formal approval. **No Claude Code integration exists.** The adapter (ADR-012) stays unbuilt until this is approved and its phase arrives.
 - **Date approved:** (not approved)
-- **Context:** Claude Code is itself an agent with its own tools (reading files, editing, running commands). If CODER AI launches it with those tools available, it acts **outside** CODER AI's central executor (ADR-003) and decides for itself which project files to read and send to its vendor. That would bypass CODER AI's redaction and the cloud-egress gate that "no adapter can bypass" (ADR-002, ADR-015). Project-level Claude Code settings in an untrusted repository (hooks, MCP servers) are also untrusted input.
+- **Context:** Claude Code is itself an agent with its own tools (reading files, editing, running commands). Launched without restrictions, it would act **outside** CODER AI's central executor (ADR-003) and decide for itself which project files to read and send to its vendor. That would bypass CODER AI's approval system, its redaction and the cloud-egress gate that "no adapter can bypass" (ADR-002, ADR-015). Project-level Claude Code settings in an untrusted repository (hooks, MCP servers) are also untrusted input.
+- **Proposed resolution: Claude Code initially operates as a read-only reviewer, not as an autonomous project developer.** As policy, once approved:
+  1. Claude Code is used only through the official installed CLI and its own official authentication (ADR-012).
+  2. CODER AI never extracts or manipulates Claude authentication credentials (ADR-013).
+  3. The initial review integration must not intentionally permit Claude Code to modify project files, execute arbitrary project commands, or bypass CODER AI's approval system.
+  4. Only officially documented CLI permission controls are used.
+  5. **Verified, not assumed:**
+     - The actual behaviour of the selected permission settings must be verified by tests against the installed CLI version before CODER AI relies on them.
+     - Neither `--permission-mode plan` nor any other single option is assumed to guarantee read-only behaviour without such tests.
+  6. If the CLI cannot be reliably restricted to review-only behaviour, the integration stays **disabled**. The security boundary is never weakened to make it work.
+  7. Any future write-capable Claude integration requires a separate architectural decision, its own threat model and explicit owner approval.
+  8. Local project context, secrets, environment variables and sensitive files are not transferred without informed consent (ADR-015, D-004). The CLI runs with a controlled environment.
+  9. `--bare` is not used for subscription authentication.
+  10. Anthropic API billing cannot start by accident. It is possible only if the owner explicitly configures and approves API billing as a separate provider option (ADR-014).
+- **How the boundary can be met (implementation options, to be confirmed by tests when the adapter is built):**
 
 | Option | Description | Advantages | Disadvantages |
 |---|---|---|---|
-| **A: Prompt-only reviewer** | CODER AI builds a redacted review packet (requirements, diff, selected excerpts, test evidence) and passes it to `claude -p` with all built-in tools disabled, project-level settings and MCP servers excluded, and a neutral working directory | All data leaving the machine passes CODER AI's consent and redaction; Claude Code cannot change anything; fits ADR-002/003/015 unchanged | The reviewer sees only what CODER AI selects; large reviews need careful packet design |
-| **B: Read-only agent in an isolated worktree** | Claude Code runs in plan/read-only mode with write and execution tools denied, inside a disposable worktree that excludes secrets | The reviewer can explore the code itself | Claude Code, not CODER AI, chooses what is read and sent; redaction depends on what the worktree excludes; needs a new decision on how ADR-002's egress gate applies |
+| **A: Prompt-only reviewer** | CODER AI builds a redacted review packet (requirements, diff, selected excerpts, test evidence), shows the user what it contains, and passes it to `claude -p` with built-in tools disabled, project-level settings and MCP servers excluded, and a neutral working directory | All data leaving the machine passes CODER AI's consent and redaction; Claude Code has no tools that could change anything; fits ADR-002/003/015 unchanged | The reviewer sees only what CODER AI selects; large reviews need careful packet design |
+| **B: Read-only file access in an isolated worktree** | Claude Code may read files itself, with write and execution tools denied, inside a disposable worktree that excludes secrets | The reviewer can explore the code itself | Claude Code, not CODER AI, chooses what is read and sent, so consent must cover the whole worktree; read-only behaviour depends on CLI permission controls that must be proven by tests |
 
-- **Investigation recommendation:** Option A as the default; Option B only as an explicit, per-review opt-in after the egress gate exists. **Not confirmed by the project owner.**
+- **Investigation recommendation:** Approve the proposed resolution. Implement Option A first, because it meets every rule above without relying on CLI permission modes. Consider Option B only after the egress gate (6.0) exists and tests prove the read-only controls. **Not yet formally approved by the project owner.**
 
 ### D-004: Granularity of escalation permission
 
-- **Status:** **PENDING USER APPROVAL.** Affects Phase 7.2.
+- **Status:** **PROPOSED RESOLUTION**, stated by the project owner on 2026-12-01; pending formal approval. Affects Phases 4.1 and 7.2.
 - **Date approved:** (not approved)
-- **Context:** ADR-011 requires explicit permission before external escalation, while vision requirement 6 describes escalation to a "permitted" provider. The scope of one permission is undecided.
-
-| Option | Description | Advantages | Disadvantages |
-|---|---|---|---|
-| **A: Ask every time** | Each external escalation is a separate confirmation showing provider, reason and data categories | Maximum control and transparency | Interrupts autonomous runs; nobody available means no escalation |
-| **B: Standing permission with limits** | The user grants permission per provider and project, with limits (for example number of escalations or data categories); each use is reported | Allows unattended autonomy within bounds | Less immediate control; needs careful limit design |
-
-- **Investigation recommendation:** Option A by default, with Option B as an explicit opt-in. **Not confirmed by the project owner.**
+- **Context:** ADR-011 (Controlled Escalation) requires explicit permission before external escalation. D-004 decides how far one permission reaches.
+- **Proposed resolution (default policy):**
+  - Every premium-provider escalation requires a **separate, explicit user approval**.
+  - An approval applies **only** to the specific task and the specific information transfer described in it. It does not authorize future tasks, other providers, unrelated files or additional external transfers.
+  - If the scope of the task or of the transfer changes materially, CODER AI asks again.
+  - Approving a project, plan or task is never permission for premium usage (ADR-011).
+  - Denial or cancellation never triggers a paid API fallback (ADR-014). Local execution remains available.
+- **Alternative considered:** a standing permission per provider and project with limits. It would allow more unattended autonomy, but it is **not** part of the proposed resolution. Adopting it later requires a new decision record.
+- **Consequences:**
+  - Unattended runs cannot escalate externally. When no one can approve, escalation is denied and the run continues locally or stops and reports.
+  - The policy engine (4.1) and escalation (7.2) must bind each approval to the provider, task and exact data categories shown.
+- **Investigation recommendation:** Approve the proposed resolution. **Not yet formally approved by the project owner.**
 
 ### D-005: Roadmap alignment with the cost-aware priority sequence
 
-- **Status:** **PENDING USER APPROVAL.** ADR-007 forbids reordering major phases without a new decision record, so [ROADMAP.md](ROADMAP.md) is unchanged until this is decided.
+- **Status:** **PENDING USER APPROVAL.** [ROADMAP.md](ROADMAP.md) keeps its phase order. ADR-007 forbids reordering major phases without a new decision record, and the evidence below does not require a change.
 - **Date approved:** (not approved)
 - **Context:** The 2026-12-01 product direction proposes this priority order:
   1. Phase 3.0 secure Git execution.
@@ -232,14 +271,28 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
   5. The official Claude Code CLI integration.
   6. Independent verification and controlled premium escalation.
   7. Cost reporting, reliability and extensibility.
+- **Dependency analysis (from the current roadmap and ADRs):**
 
-  The current roadmap differs in two ways:
-  - **Routing comes after providers.** The roadmap places external providers (Phase 6) before routing (Phase 7). Phase 7.1 depends only on 3.4 and 5.2, so routing among local models could come before Phase 6; Phase 7.2 (escalation) depends on Phase 6.
-  - **Phase 6.1 is undefined.** "Anthropic integration" does not say whether it means the official Claude Code CLI or the Anthropic API.
+| Component | Depends on | Why |
+|---|---|---|
+| Claude Code CLI adapter (6.1 under option A below) | 3.0, 3.1, 3.2, 3.5, 4.1, 6.0 | Launching a subprocess safely in an untrusted repository (3.0 lessons: minimal environment, untrusted project configuration); fits the provider interface (3.1); provider configuration and permission (3.2); every escalation and transfer recorded (3.5); per-escalation consent from the policy engine (4.1, D-004); egress gate and redaction (6.0, ADR-015) |
+| Read-only review usefulness | 5.3 (and 3.0 for diff inspection) | A reviewer needs diffs and test evidence to review |
+| Local routing (7.1) | 3.4, 5.2 | Capability profiles and task execution; **no dependency on Phase 6** |
+| Controlled escalation (7.2) | 7.1, 5.3, Phase 6, 4.1 | Needs an external provider to escalate to and per-escalation approval |
+| Reviewer role (8.1) | 5.3, 7.1, D-003 | Deterministic checks first; a premium reviewer needs the D-003 boundary |
+| Egress gate (6.0) | Phase 3 (as listed), and in practice 4.1 | Consent decisions come from the policy engine |
+
+- **Assessment:**
+  - **The current order is technically consistent.** Every phase comes after the phases it depends on.
+  - **The proposed priority order is also feasible without breaking dependencies,** with one difference: it puts cost-aware routing (7.1) before the Claude Code integration (Phase 6). 7.1 does not depend on Phase 6, so that move is possible. Controlled escalation to Claude Code (7.2) still has to come after Phase 6.
+  - **Two documentation gaps, neither requiring a reorder:**
+    - 6.1 "Anthropic integration" does not say whether it means the official Claude Code CLI or the Anthropic API.
+    - 6.0 lists only Phase 3 as its dependency, although consent enforcement also relies on 4.1. Its position after Phase 4 already satisfies this.
+    - The conformance suite (6.0) will also need checks that fit CLI adapters, not only chat APIs.
 
 | Option | Description |
 |---|---|
-| **A: Keep the order, clarify scope** | Keep Phases 6 and 7 in their order. Define 6.1 as "official Claude Code CLI adapter; an Anthropic API adapter only when explicitly configured". |
-| **B: Bring local routing forward** | A new decision record moves 7.1 (routing among local models) before Phase 6 and defines 6.1 as in option A. 7.2 stays after Phase 6. |
+| **A: Keep the order, clarify scope** | Keep Phases 6 and 7 in their order. A new ADR defines 6.1 as "official Claude Code CLI adapter as a read-only reviewer (D-003); an Anthropic API adapter only when explicitly configured" and records 4.1 as a dependency of 6.0. |
+| **B: Bring local routing forward** | Everything in option A, plus a new ADR, as ADR-007 requires, that moves 7.1 (routing among local models only) before Phase 6. **Rationale:** it delivers cost-aware local routing earlier, and its dependencies (3.4, 5.2) are already met at that point. 7.2 stays after Phase 6. |
 
-- **Investigation recommendation:** None. This is a product-priority choice for the project owner.
+- **Investigation recommendation:** No change is needed now: the next phase is 3.0 under either option, and the choice only matters after Phase 5. Decide before Phase 6 starts. **Not confirmed by the project owner.**
