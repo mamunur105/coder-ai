@@ -76,8 +76,9 @@ The detailed, phased plan is in [docs/ROADMAP.md](docs/ROADMAP.md). In summary:
 git clone https://github.com/mamunur105/coder-ai.git
 cd coder-ai
 
-python3 -m venv .venv
+python3.12 -m venv .venv          # any Python 3.11 or newer; plain python3 may be older (on macOS, /usr/bin/python3 can be 3.9)
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
+python --version                   # must report 3.11 or newer
 pip install -e ".[dev]"
 ```
 
@@ -322,7 +323,7 @@ When you start `coder` inside a project folder, the model can use a small set of
 | `get_project_info` | Project type, main project files and common file extensions |
 | `get_git_status` | Branch and changed files, using `git status` read-only through the hardened Git runner (see [Git safety](#git-safety)) |
 
-No tool can create, change or delete files, run commands or use the network yet.
+No tool can create, change or delete files, run commands of the model's choosing, or use the network yet. (`get_git_status` runs only the fixed, read-only `git status` described in [Git safety](#git-safety).)
 
 ### How a tool call is handled
 
@@ -362,7 +363,7 @@ Each test sends three different harmless prompts to the local model through `/ap
 
 **Switching safely:** run `coder setup`, press `m` and pick a model. Setup shows its size and free storage, asks before downloading, verifies the model (including the tool-call test), and asks before activating it. It warns if the new model did not pass the tool-call test. Your current model stays installed, and CODER AI never deletes models.
 
-With Ollama 0.40.18, `qwen2.5-coder:7b` tests `text_only` here. In 6 of 6 trial prompts it wrote the call as bare JSON. Its chat template asks for `<tool_call>` tags, which it leaves out, so Ollama does not recognise a structured call. CODER AI deliberately does not parse that text, because doing so would let any text output trigger actions.
+*Historical observation (November 2026, Ollama 0.40.18, one Apple Silicon Mac; the saved test result is dated 2026-11-27):* `qwen2.5-coder:7b` tested `text_only`. In 6 of 6 trial prompts during development it wrote the call as bare JSON. Results can differ with other Ollama or model versions; run `coder models test-tools` for your own setup. Its chat template asks for `<tool_call>` tags, which it leaves out, so Ollama does not recognise a structured call. CODER AI deliberately does not parse that text, because doing so would let any text output trigger actions.
 
 ### Permission levels
 
@@ -391,7 +392,7 @@ CODER AI runs exactly one Git operation: a read-only `git status`. It is used by
 - **The repository is found without running Git.** CODER AI looks for a `.git` folder or `.git` file in the project folder and its parents, stopping at a filesystem boundary. A folder that merely looks like a bare repository is not used. A `.git` symlink, a malformed `.git` file, or a repository owned by another user is refused.
 - **Repository configuration is checked without running Git.** The files `config` and `config.worktree` are read by a strict parser. Repositories that use `[filter …]` (clean, smudge or process filter programs), `[include]` or `[includeIf …]` are **refused**. Any configuration the parser cannot read is refused as well.
 - **Other known settings that could make `git status` run a program are switched off** on every call:
-  - **Configuration overrides:** `core.fsmonitor=false`, an empty hooks path, no pager, `submodule.recurse=false`, `protocol.allow=never`.
+  - **Configuration overrides:** `core.fsmonitor=false`, `core.hooksPath` set to the null device (so no hook can be found), `core.pager=cat`, `submodule.recurse=false`, `protocol.allow=never`. (`color.ui=false` is also set, only to keep the output plain; it is not a security setting.)
   - **Command options:** `--no-optional-locks`, `--ignore-submodules=all`.
   - **Explicit work tree:** the repository is passed through `GIT_DIR` and `GIT_WORK_TREE`, so `core.worktree` cannot redirect Git elsewhere.
 - **Minimal environment.** Git gets a fixed set of variables and nothing inherited, so no `GIT_CONFIG_*`, `GIT_DIR`, `GIT_EXTERNAL_DIFF`, `GIT_TRACE` and so on. It also gets a throwaway home folder, and system and global Git configuration are disabled (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL`).
@@ -456,7 +457,7 @@ Relevant files are chosen deterministically, without embeddings: words from your
 
 ### Context window and budget
 
-CODER AI asks Ollama (`/api/ps`) for the context size it is actually running the model with. Until the model is loaded, that number is unknown, so a conservative 4,096 tokens is assumed and labelled as assumed. The model's trained maximum is never used as the budget, and CODER AI never changes Ollama's context setting. On this machine, Ollama runs `qwen2.5-coder:7b` with 4,096 tokens. `[context] max_tokens` can only lower a reported window; if Ollama reports nothing, it is used as is, so set it no higher than Ollama's own setting. 1,024 tokens (at most a quarter of the window) are kept free for the answer, and tool turns also keep room for tool definitions and results. Token counts are estimated at three characters per token, which overestimates on purpose.
+CODER AI asks Ollama (`/api/ps`) for the context size it is actually running the model with. Until the model is loaded, that number is unknown, so a conservative 4,096 tokens is assumed and labelled as assumed. The model's trained maximum is never used as the budget, and CODER AI never changes Ollama's context setting. (Historical observation, November 2026: the development machine's Ollama ran `qwen2.5-coder:7b` with 4,096 tokens. Your Ollama version and settings decide your window; `/context` shows the value in use.) `[context] max_tokens` can only lower a reported window; if Ollama reports nothing, it is used as is, so set it no higher than Ollama's own setting. 1,024 tokens (at most a quarter of the window) are kept free for the answer, and tool turns also keep room for tool definitions and results. Token counts are estimated at three characters per token, which overestimates on purpose.
 
 ### Conversation memory
 
@@ -556,14 +557,41 @@ Everything a contributor (human or AI coding agent) needs is in this repository.
 
 ## Development
 
-Use Python 3.11 or newer in a virtual environment, with the development dependencies installed (`pip install -e ".[dev]"`), then run:
+### Test environment
+
+| Requirement | Needed? | Notes |
+|---|---|---|
+| Python | **Required:** 3.11 or newer (`requires-python` in `pyproject.toml`) | Verified with **3.12.16** on macOS (Apple Silicon). 3.11 and 3.13 are allowed but have not been verified. |
+| Project and test dependencies | **Required** | Installed from `pyproject.toml` (the `dev` extra adds pytest). Needs network access to PyPI once, during installation. |
+| git | Optional | Needed by the Git security tests and one real-repository test. Without git they are **skipped**, not failed. |
+| POSIX system (macOS, Linux) | Optional | The process-group tests are skipped on Windows. Windows has not been tested. |
+| Ollama, models, network, API keys, paid AI services | **Not needed** | The tests replace every Ollama call with fakes and keep their data in temporary folders. No environment variables are needed. |
+
+Set up a fresh environment from the repository root:
+
+```bash
+python3.12 -m venv .venv                               # any Python 3.11 or newer; plain python3 may be older
+source .venv/bin/activate                              # Windows: .venv\Scripts\activate
+python --version                                       # must report 3.11 or newer
+python -m pip install -e ".[dev]"                      # latest versions allowed by pyproject.toml
+# or, to install the exact package versions the suite was verified with:
+python -m pip install -e ".[dev]" -c constraints.txt
+```
+
+Then run the tests:
 
 ```bash
 python -m pytest                          # or:
 python -m unittest discover -s tests -v
 ```
 
-The tests mock Ollama and do not need network access or any external account.
+`constraints.txt` pins the exact versions of the installed packages (the project's dependencies and their dependencies) with which the full suite was last verified, on macOS. It does not pin the build backend from `[build-system]` (setuptools) or packages that are installed only on other platforms (for example pytest's `colorama` on Windows). `pyproject.toml` remains the place where dependencies are declared. Use the constraints file when a newer release of a dependency might have changed behaviour.
+
+**What was verified (2026-12-10):**
+- These steps were followed in a fresh copy of the repository with a new virtual environment (Python 3.12.16, pip 26.2.2), both with and without `constraints.txt`.
+- The tests ran with an empty home folder, only the system `PATH`, and Ollama pointed at an unreachable address.
+- Result: 474 tests passed (979 subtests), with nothing written to the home folder.
+- With git removed from `PATH`, the git-dependent tests were skipped and the rest passed.
 
 The Git security regression tests run only in temporary folders, with harmless marker scripts. For each attack, a control step shows that plain git runs the marker, and the test then checks that CODER AI does not. They need git and a POSIX system and are skipped otherwise. To run only them:
 
@@ -575,6 +603,7 @@ PYTHONDONTWRITEBYTECODE=1 python -m pytest -q -p no:cacheprovider tests/test_git
 
 ```
 coder.py                           Launcher for running from a source checkout
+constraints.txt                    Exact dependency versions the test suite was verified with (optional)
 src/coder_ai/
 ├── cli.py                         coder / coder-ai command-line entry point
 ├── ui/app.py                      Textual terminal application (CoderApp)
@@ -690,11 +719,11 @@ tests/                             unittest/pytest test suite
 ### Tool-calling limitations
 
 - Only read-only tools exist. Editing files, running commands and multi-step autonomous workflows are planned for later phases; the approval system is in place, but no built-in tool uses it yet.
-- Tools are enabled only for models that pass the structured tool-call test. With the current default model (`qwen2.5-coder:7b`) and Ollama 0.40.18, they are disabled.
+- Tools are enabled only for models that pass the structured tool-call test. With the default model (`qwen2.5-coder:7b`) and Ollama 0.40.18 they were disabled when last tested (2026-11-27).
 - The tool-call test uses three short prompts. Passing it shows the model can use Ollama's structured interface; it does not guarantee good tool use in longer tasks.
 - Candidate download models in the catalog have not been tested by CODER AI; whether they pass depends on the model and your Ollama version.
 - The tools themselves (`list_files`, `search_files`) skip a fixed list of folders and do not read `.gitignore`; the project context scan does.
-- A tool that times out cannot be forcibly stopped. Its result is discarded, which is harmless for the current read-only tools.
+- When a tool times out, CODER AI stops waiting, but the executor cannot forcibly stop the tool's handler. Its result is discarded, which is harmless for the current read-only tools. `get_git_status` additionally has its own hard deadline: the Git process group is killed after 10 seconds (see [Git safety](#git-safety)).
 - Sensitive-file detection uses name patterns. A secret stored under an ordinary file name can still be read if it is inside the project.
 
 ### Context limitations
@@ -712,7 +741,7 @@ tests/                             unittest/pytest test suite
 ### Planning limitations
 
 - Plans come from the local model. CODER AI checks their structure, not whether the approach is right; a 7B model can propose vague, redundant or mistaken tasks and may ask questions the project context already answers.
-- Planning a request takes one model call (two if the first reply is rejected); with `qwen2.5-coder:7b` on an M2 Pro each call took 40 to 50 seconds. Cancelling discards the reply, but Ollama finishes generating it in the background.
+- Planning a request takes one model call (two if the first reply is rejected); as a historical observation (November 2026, `qwen2.5-coder:7b` on a 16 GB M2 Pro with Ollama 0.40.18), each call took 40 to 50 seconds. Timing depends on your hardware, model and Ollama version. Cancelling discards the reply, but Ollama finishes generating it in the background.
 - With a 4,096-token window, the plan reply is limited to about 1,500 tokens, so plans are kept to a few short tasks.
 - Contradictory requirements are not detected automatically; duplicate tasks are detected only by identical titles or objectives.
 - Revisions compare tasks by ID and content, so a reworded task counts as changed and an approved plan returns to draft.

@@ -1,0 +1,30 @@
+# Known-good dependency versions for CODER AI development and tests.
+#
+# Optional. pyproject.toml declares the dependencies and their minimum versions; this file
+# only records the exact versions with which the full test suite was verified in a fresh
+# virtual environment. Use it to reproduce that environment:
+#
+#   python -m pip install -e ".[dev]" -c constraints.txt
+#
+# Verified 2026-12-10: Python 3.12.16 on macOS (Apple Silicon), pip 26.2.2,
+# 474 tests passed. Other Python versions allowed by pyproject.toml (3.11, 3.13) were
+# not verified with these pins.
+anyio==4.16.0
+certifi==2026.11.20
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.29.0
+idna==3.21
+iniconfig==2.3.1
+linkify-it-py==2.2.0
+markdown-it-py==4.3.0
+mdit-py-plugins==0.7.0
+mdurl==0.1.2
+packaging==26.4
+platformdirs==4.14.10
+pluggy==1.7.0
+Pygments==2.21.0
+pytest==9.2.0
+rich==15.0.0
+textual==8.2.8
+typing_extensions==4.16.0

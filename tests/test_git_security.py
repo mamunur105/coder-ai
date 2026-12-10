@@ -33,6 +33,11 @@ from coder_ai.tools.workspace import Workspace
 
 GIT = shutil.which("git")
 POSIX_WITH_GIT = GIT is not None and os.name == "posix"
+# Deadline for the fake-git process tests. Long enough for a freshly written script to
+# start and record its process IDs before it is killed, even on a slow first launch.
+DEADLINE = 3.0
+# The call must return within the deadline plus the kill wait (2s) and a small margin.
+MAX_RETURN_SECONDS = DEADLINE + safe_git.KILL_WAIT_SECONDS + 2.0
 
 
 def write_executable(path: Path, text: str) -> Path:
@@ -431,8 +436,8 @@ class BoundedProcessTests(unittest.TestCase):
         git = self.fake_git(f'sleep 30 &\necho $! > "{pid_file}"\necho $$ >> "{pid_file}"\nwait\n')
         started = time.monotonic()
         with self.assertRaises(GitError) as caught:
-            SafeGit(self.project, git, timeout=1.0).status()
-        self.assertLess(time.monotonic() - started, 5)
+            SafeGit(self.project, git, timeout=DEADLINE).status()
+        self.assertLess(time.monotonic() - started, MAX_RETURN_SECONDS)
         self.assertIn("did not finish", str(caught.exception))
         for pid in self.read_pids(pid_file):
             self.assertTrue(process_gone(pid), f"process {pid} survived the timeout")
@@ -459,8 +464,8 @@ class BoundedProcessTests(unittest.TestCase):
         git = self.fake_git(spawn + "printf '## main\\000'\nexit 0\n")
         started = time.monotonic()
         with self.assertRaises(GitError):
-            SafeGit(self.project, git, timeout=1.0).status()
-        self.assertLess(time.monotonic() - started, 5)
+            SafeGit(self.project, git, timeout=DEADLINE).status()
+        self.assertLess(time.monotonic() - started, MAX_RETURN_SECONDS)
         self.read_pids(pid_file)
 
 

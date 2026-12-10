@@ -2,7 +2,7 @@
 
 > Canonical document. Related: [Vision](PROJECT_VISION.md) · [Architecture decisions](ARCHITECTURE_DECISIONS.md) · [Roadmap](ROADMAP.md)
 >
-> Findings below come from a read-only architecture investigation on 2026-11-29 (after Phase 2.8, commit `4f5c3cd`), verified against source code and Git history, and were updated on 2026-12-01 for the product-direction alignment ([ADR-009 to ADR-017](ARCHITECTURE_DECISIONS.md#index)). Sections marked "planned" describe the target design, not existing code.
+> Findings below come from a read-only architecture investigation on 2026-11-29 (after Phase 2.8, commit `4f5c3cd`), verified against source code and Git history, and were updated on 2026-12-01 for the product-direction alignment ([ADR-009 to ADR-017](ARCHITECTURE_DECISIONS.md#index)) and on 2026-12-10 at the end of Phase 3.0 (documentation accuracy and the test environment). Sections marked "planned" describe the target design, not existing code.
 
 ## Architecture principles
 
@@ -52,6 +52,7 @@ Legend: **Implemented** = in code with tests · **Partial** = foundation exists,
 | Actions for models without native tool calling | Pending decision D-001 (5.1) | |
 | Task execution, deterministic verification | Planned (5.2, 5.3) | |
 | Secure Git invocation (untrusted repository configuration) | Implemented (3.0, task 1) | `tools/safe_git.py`, tests in `tests/test_git_security.py`. See [Git trust boundary](#git-trust-boundary) |
+| Documented, reproducible test environment | Implemented (3.0, task 3) | README "Test environment" and `constraints.txt`; verified with Python 3.12 on macOS only (R-12) |
 | Official CLI adapter: Claude Code (read-only reviewer) | Planned ([ADR-012](ARCHITECTURE_DECISIONS.md#adr-012-official-claude-code-cli-integration)) | Phase placement pending D-005; boundary is the proposed resolution of D-003 (not yet approved). No code exists |
 | Anthropic, OpenAI, Gemini API adapters | Planned (6.x) | Only when explicitly configured. No cloud code exists |
 | Cost-aware routing, escalation, usage reporting | Planned (7.x, [ADR-017](ARCHITECTURE_DECISIONS.md#adr-017-cost-aware-task-routing)) | |
@@ -163,17 +164,17 @@ Implemented in Phase 3.0, task 1 ([ADR-018](ARCHITECTURE_DECISIONS.md#adr-018-re
 1. **Discovery without Git:** `.git` folder or file in the project folder or a parent, stopping at a filesystem boundary. Symlinked `.git`, malformed `.git` files and repositories owned by another user are refused. Bare-looking folders are not used.
 2. **Configuration check without Git:** `config` and `config.worktree` are parsed strictly. `[filter]`, `[include]` and `[includeIf]` are refused. Anything unparseable is refused (fail closed).
 3. **Neutralization on every call:**
-   - command-line overrides: `core.fsmonitor=false`, empty `core.hooksPath`, `core.pager=cat`, `submodule.recurse=false`, `protocol.allow=never`;
+   - command-line overrides: `core.fsmonitor=false`, `core.hooksPath` set to the null device, `core.pager=cat`, `submodule.recurse=false`, `protocol.allow=never` (plus `color.ui=false`, which only keeps the output plain);
    - options: `--no-optional-locks`, `--ignore-submodules=all`;
    - explicit `GIT_DIR`/`GIT_WORK_TREE`.
 4. **Isolation:**
    - a complete, fixed environment, with no inherited `GIT_*` variables;
    - a throwaway `HOME`;
-   - `GIT_CONFIG_NOSYSTEM` and `GIT_CONFIG_GLOBAL` set to the null device.
+   - `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL` set to the null device, so system and global configuration are not read.
 5. **Bounded process:**
-   - no shell, its own process group, a deadline and output limits;
+   - no shell, its own process group, a 10-second deadline, at most 4 MiB of stdout (64 KiB of stderr);
    - the group is killed before the leader is reaped, so a reused process ID cannot be signalled;
-   - a detached child cannot hold the call past the deadline.
+   - a detached child cannot hold the call open: it returns at most about 2 seconds (the kill wait) after the deadline.
 
 Known limits:
 - The check-then-run gap: a concurrent local process could rewrite `.git/config` between the check and the Git run.
@@ -224,8 +225,9 @@ Execution is sequential first. Parallel work is optional and only for tasks with
 | R-09 | No audit log; the log folder is never written | No trace of AI actions | 3.5 |
 | R-10 | No write tools, command execution, rollback, task execution, reviewer, supervisor or routing exist | The vision depends on several missing layers; the roadmap orders them by dependency | 4–8 |
 | R-11 | Cloud handoffs will contain project content | Sensitive data must be redacted and egress explicitly permitted | 6.0 |
-| R-12 | The test suite could not be run during the 2026-11-29 investigation (no environment with dependencies). It has since been run on the project owner's macOS machine with Python 3.12 (452 tests passed on the committed code) | A documented, reproducible environment for other contributors is still missing | 3.0 |
+| R-12 | The test suite could not be run during the 2026-11-29 investigation (no environment with dependencies). **Addressed in Phase 3.0, task 3 (2026-12-10):** the README documents the test environment, and `constraints.txt` records the verified dependency versions. The documented steps were followed in a fresh copy with a new virtual environment and an isolated home folder: 474 tests passed (979 subtests) with Python 3.12.16. | Remaining limit: only Python 3.12 on macOS (Apple Silicon) was verified; Python 3.11 and 3.13, Linux and Windows were not. There is no CI | 3.0 |
 | R-13 | Official CLI agents such as Claude Code have their own tools and read files themselves; project-level CLI configuration (settings, hooks, MCP servers) in an untrusted repository is untrusted input; CLI tools may switch to API-key billing when such a key is in their environment | Bypassing the executor, the egress gate or the "no automatic paid API" rule if launched carelessly. CLI permission modes are vendor-controlled and can change between versions, so they must be re-tested for every supported version | D-003, ADR-012, ADR-014 |
+| R-14 | CLI reports print some untrusted text without removing terminal control characters: project file names in `coder context refresh` (`context/report.py` `format_changes`) and model-written plan text in `coder plan` (`agent/report.py`). Verified 2026-12-01 with an escape sequence in a file name. `models/report.clean()` exists but is used only by the model, setup, doctor and compatibility reports | **Security (Low):** a malicious file name or model output can inject terminal escape sequences (for example, clearing or recolouring the screen) into CLI output. The Textual UI was not assessed for this | Not scheduled: **owner decision pending** (fix before Phase 3.1 or later) |
 
 ### Known documentation inaccuracies
 

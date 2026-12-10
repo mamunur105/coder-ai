@@ -197,7 +197,7 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
 - **Status:** **PENDING USER APPROVAL.** Do not implement either option. Blocks Phase 5.1.
 - **Date approved:** (not approved)
 - **Architectural question:** May a local model that cannot make *native* structured tool calls still propose actions, and if so, through which channel?
-- **Context:** The default local model `qwen2.5-coder:7b` writes tool calls as plain text, so it tests `text_only` and cannot act under ADR-003. ADR-010 makes local models the primary development engine, so on the default setup the decision determines whether local-first development can act at all. The same model reliably produces schema-constrained JSON for planning through Ollama's structured output.
+- **Context:** The default local model `qwen2.5-coder:7b` writes tool calls as plain text, so it tests `text_only` and cannot act under ADR-003. ADR-010 makes local models the primary development engine, so on the default setup the decision determines whether local-first development can act at all. During Phase 2.8 development (November 2026), the same model produced valid schema-constrained JSON for planning through Ollama's structured output; this is an observation from development, not a measured reliability rate.
 
 | Option | Description | Advantages | Disadvantages |
 |---|---|---|---|
