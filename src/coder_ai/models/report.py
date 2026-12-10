@@ -1,6 +1,8 @@
 """Format Ollama status and model inventories as readable text."""
 
+import json
 import re
+from typing import Any
 
 from coder_ai.models.schema import (
     STATE_MISCONFIGURED,
@@ -14,6 +16,10 @@ from coder_ai.models.schema import (
 
 UNKNOWN = "-"
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# The same characters except newline and tab, which only lay out text.
+_CONTROL_CHARS_EXCEPT_LAYOUT = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# json.dumps escapes C0 itself; DEL and C1 are left raw when ensure_ascii is off.
+_JSON_RAW_CONTROLS = re.compile(r"[\x7f-\x9f]")
 _SERVICE_TEXT = {
     STATE_READY: "running",
     STATE_STOPPED: "not running",
@@ -25,6 +31,24 @@ _SERVICE_TEXT = {
 def clean(text: str) -> str:
     """Remove control characters so API data cannot inject terminal escapes."""
     return _CONTROL_CHARS.sub("", text)
+
+
+def clean_lines(text: str) -> str:
+    """Remove terminal control characters from multi-line text, keeping newlines and tabs.
+
+    Strips C0 controls (ESC, BEL, CR, ...), DEL and C1 controls, so escape sequences in untrusted
+    text cannot act on the terminal; their printable remainder stays visible.
+    """
+    return _CONTROL_CHARS_EXCEPT_LAYOUT.sub("", text)
+
+
+def json_text(data: Any, indent: int | None = 2) -> str:
+    """Serialize data as readable JSON whose control characters are all \\u escapes.
+
+    Non-ASCII text stays readable and parsing the result gives back exactly the same data.
+    """
+    text = json.dumps(data, indent=indent, ensure_ascii=False)
+    return _JSON_RAW_CONTROLS.sub(lambda match: f"\\u{ord(match.group()):04x}", text)
 
 
 def format_model_size(value: int | None) -> str:

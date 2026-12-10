@@ -29,6 +29,7 @@ from coder_ai.context.limits import ContextOverflow, estimate_tokens
 from coder_ai.context.manager import ContextManager
 from coder_ai.context.report import format_changes, format_project, format_session
 from coder_ai.core.ollama_client import OllamaClient
+from coder_ai.models.report import clean_lines
 from coder_ai.tools.capability import CAP_FAILED, SOURCE_RUNTIME, Capability, model_digest
 from coder_ai.tools.executor import TurnState
 from coder_ai.tools.permissions import ApprovalRequest
@@ -110,6 +111,25 @@ def clipboard_command(
             return command, encoding
 
     return None
+
+
+class SafeRichLog(RichLog):
+    """A RichLog that removes terminal control characters from everything written to it.
+
+    Project content, notes, model replies and tool output are untrusted; Rich and Textual pass ESC
+    and C1 characters through to the terminal, so they are removed here at the output boundary.
+    """
+
+    def write(self, content, *args, **kwargs):
+        """Write text or Rich Text without control characters, keeping newlines and tabs."""
+        if isinstance(content, Text):
+            cleaned = clean_lines(content.plain)
+            if cleaned != content.plain:
+                # Only plain single-style Text is written here; spans would no longer line up.
+                content = content.blank_copy(cleaned)
+        elif isinstance(content, str):
+            content = clean_lines(content)
+        return super().write(content, *args, **kwargs)
 
 
 class _ApprovalWaiter:
@@ -235,7 +255,7 @@ class CoderApp(App):
         else:
             local = "Local AI: Not configured"
 
-        return f"● {local}  |  External Supervisor: {self.supervisor_status}"
+        return clean_lines(f"● {local}  |  External Supervisor: {self.supervisor_status}")
 
     def compose(self) -> ComposeResult:
         """Build the terminal interface widgets."""
@@ -255,7 +275,7 @@ class CoderApp(App):
 
             if self.context is not None:
                 yield Static(
-                    self.context.status_text(),
+                    clean_lines(self.context.status_text()),
                     id="context-status",
                     markup=False,
                 )
@@ -265,7 +285,7 @@ class CoderApp(App):
                     markup=False,
                 )
 
-            yield RichLog(
+            yield SafeRichLog(
                 id="conversation",
                 highlight=True,
                 markup=True,
@@ -318,13 +338,13 @@ class CoderApp(App):
         """Show the active plan's status, or nothing when there is no plan."""
         if self.plans is not None:
             widget = self.query_one("#plan-status", Static)
-            widget.update(plan_status_line(self.plans.plan) if self.plans.plan else "")
+            widget.update(clean_lines(plan_status_line(self.plans.plan)) if self.plans.plan else "")
             widget.display = self.plans.plan is not None
 
     def _update_context_status(self) -> None:
         """Show the current context state under the main status line."""
         if self.context is not None:
-            self.query_one("#context-status", Static).update(self.context.status_text())
+            self.query_one("#context-status", Static).update(clean_lines(self.context.status_text()))
 
     @work(thread=True, exclusive=True, group="context")
     def load_context(self) -> None:

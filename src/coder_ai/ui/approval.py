@@ -1,12 +1,11 @@
 """Approval dialog for protected tool actions; rejecting is always the default."""
 
-import json
-
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static
 
+from coder_ai.models.report import clean_lines, json_text
 from coder_ai.tools.permissions import ApprovalRequest
 
 CONFIRM_WORD = "approve"
@@ -54,21 +53,21 @@ class ApprovalScreen(ModalScreen[bool]):
         self.request = request
 
     def details(self) -> str:
-        """Return the plain-text description of the requested action."""
+        """Return the description of the requested action, without terminal control characters."""
         request = self.request
         lines = [
             f"Tool:        {request.tool}",
             f"Permission:  {request.permission.value}",
             f"Action:      {request.action}",
             f"Target:      {request.target}",
-            f"Arguments:   {json.dumps(request.arguments, ensure_ascii=False)}",
+            f"Arguments:   {json_text(request.arguments, indent=None)}",
             f"Impact:      {request.impact}",
             "",
             "The model asked for this. Approve only if you want it to happen.",
         ]
         if request.destructive:
             lines.append(f"This action is destructive. Type '{CONFIRM_WORD}' to enable Approve.")
-        return "\n".join(lines)
+        return clean_lines("\n".join(lines))
 
     def compose(self) -> ComposeResult:
         """Build the dialog with Reject focused by default."""

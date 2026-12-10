@@ -4,7 +4,7 @@
 >
 > Direction recorded in [ADR-007](ARCHITECTURE_DECISIONS.md#adr-007-modify-the-roadmap-rather-than-redesign). Completed phases are historical and must not be rewritten. Do not reorder major phases or change their architecture without a new decision record. Every phase must keep the existing test suite green.
 
-**Project status:** pre-alpha (`0.1.0.dev0`). **Phase 3.0 is done (2026-12-10). Next phase: 3.1.**
+**Project status:** pre-alpha (`0.1.0.dev0`). **Phase 3.0 is done (2026-12-10). Security fix S11 (terminal control characters in output, [R-14](ARCHITECTURE.md#known-architectural-risks-and-findings), Medium) is done (2026-12-10). Next phase: 3.1.**
 
 ## Completed phases
 

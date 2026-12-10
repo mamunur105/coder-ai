@@ -755,6 +755,8 @@ Planned premium integrations (such as the official Claude Code CLI) will send pr
 
 Git status is read through a hardened runner designed not to run programs named in a repository's configuration (known limits are listed in [Architecture: Git trust boundary](docs/ARCHITECTURE.md#git-trust-boundary)), and it does not inherit your Git environment or configuration. Repositories it cannot trust get no Git status (see [Git safety](#git-safety) and [Architecture R-05](docs/ARCHITECTURE.md#known-architectural-risks-and-findings)).
 
+File names, project files and model replies are untrusted, so CODER AI removes terminal control characters (such as ESC, BEL and C1 codes) before showing text in the CLI or the terminal UI. Escape sequences therefore cannot clear your screen, change the window title or write to your clipboard; their printable remainder stays visible, and line breaks and tabs are kept. JSON output keeps the exact values, with control characters escaped as `\u00XX`. Unicode direction and invisible characters are not removed. Regression tests: `tests/test_terminal_output.py` ([Architecture R-14](docs/ARCHITECTURE.md#known-architectural-risks-and-findings)).
+
 ## License
 
 [MIT](LICENSE)

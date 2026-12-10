@@ -172,7 +172,7 @@ def _context_manager():
         return None, 2
     manager = ContextManager.for_folder(Path.cwd(), settings=settings)
     if not manager.available:
-        print(f"Project context is off: {manager.unavailable_reason}")
+        _print_report(f"Project context is off: {manager.unavailable_reason}")
         return None, 1
     manager.load()
     return manager, 0
@@ -180,10 +180,19 @@ def _context_manager():
 
 def _confirm(question: str) -> bool:
     """Ask a yes/no question on an interactive terminal; anything but yes means no."""
+    from coder_ai.models.report import clean
+
     if not sys.stdin.isatty():
         print("Refusing without confirmation; run again with --yes.", file=sys.stderr)
         return False
-    return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+    return input(f"{clean(question)} [y/N] ").strip().lower() in ("y", "yes")
+
+
+def _print_report(text: str, file=None) -> None:
+    """Print text that may hold untrusted content, without terminal control characters."""
+    from coder_ai.models.report import clean_lines
+
+    print(clean_lines(text), file=file)
 
 
 def run_context(action: str | None, args: argparse.Namespace) -> int:
@@ -218,16 +227,16 @@ def run_context(action: str | None, args: argparse.Namespace) -> int:
         if as_json:
             print(json.dumps(manager.session_info(), indent=2))
         else:
-            print(format_session(manager))
+            _print_report(format_session(manager))
         return 0
     if action == "refresh":
         changes = manager.refresh(full=args.full)
         if as_json:
             print(json.dumps({"changes": changes.to_dict(), **manager.project_info()}, indent=2))
         else:
-            print(format_changes(changes))
+            _print_report(format_changes(changes))
             print()
-            print(format_project(manager))
+            _print_report(format_project(manager))
         return 0
     manager.ensure_fresh()
     if action == "find":
@@ -237,12 +246,12 @@ def run_context(action: str | None, args: argparse.Namespace) -> int:
             print(json.dumps([{"path": match.path, "score": match.score, "reasons": list(match.reasons)}
                               for match in matches], indent=2))
         else:
-            print(format_matches(matches))
+            _print_report(format_matches(matches))
         return 0
     if as_json:
         print(json.dumps(manager.project_info(), indent=2))
     else:
-        print(format_project(manager))
+        _print_report(format_project(manager))
     return 0
 
 
@@ -260,6 +269,7 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
     )
     from coder_ai.agent.validator import validate_plan
     from coder_ai.core.ollama_client import OllamaClient
+    from coder_ai.models.report import json_text
 
     action = action or "status"
     manager, code = _context_manager()
@@ -279,11 +289,11 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
     def show(plan, extra: str = "") -> None:
         """Print a plan as JSON or text."""
         if as_json:
-            print(json.dumps(plan_json(plan), indent=2, ensure_ascii=False))
+            print(json_text(plan_json(plan)))
         else:
-            print(format_plan(plan))
+            _print_report(format_plan(plan))
             if extra:
-                print(extra)
+                _print_report(extra)
 
     try:
         if action == "clear":
@@ -299,7 +309,7 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
                 print(json.dumps([{"id": plan.id, "status": plan.status, "summary": plan.summary,
                                    "active": plan.id == active} for plan in items], indent=2))
             else:
-                print(format_list(items, active))
+                _print_report(format_list(items, active))
             return 0
         if action == "create":
             ollama = client()
@@ -307,7 +317,7 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
             show(plan, format_plan_changes(None, plans.notes))
             return 1 if plan.planning_error else 0
         if action == "use":
-            print(format_plan(plans.use(args.plan_id)))
+            _print_report(format_plan(plans.use(args.plan_id)))
             return 0
         if action == "show" and args.plan_id:
             plan = plans.store.load(plans.project_id, args.plan_id)
@@ -320,15 +330,15 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
         if action == "show":
             show(plans.plan)
         elif action == "export":
-            print(json.dumps(plan_json(plans.plan), indent=2, ensure_ascii=False))
+            print(json_text(plan_json(plans.plan)))
         elif action == "validate":
             report = validate_plan(plans.plan)
             if as_json:
                 print(json.dumps(report.to_dict(), indent=2))
             else:
                 print("The plan is valid." if report.ok else "The plan is not valid:")
-                print("\n".join([f"Error:   {e}" for e in report.errors]
-                                + [f"Warning: {w}" for w in report.warnings]))
+                _print_report("\n".join([f"Error:   {e}" for e in report.errors]
+                                        + [f"Warning: {w}" for w in report.warnings]))
             return 0 if report.ok else 1
         elif action == "status":
             if as_json:
@@ -337,16 +347,16 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
                                                              "progress", "validation",
                                                              "execution_order")}, indent=2))
             else:
-                print(format_status(plans.plan))
+                _print_report(format_status(plans.plan))
         elif action == "next":
             following = plans.next_task()
             if as_json:
                 print(json.dumps({"next_task": following.id if following else None,
                                   "plan_status": plans.plan.status}, indent=2))
             else:
-                print(format_next(plans.plan))
+                _print_report(format_next(plans.plan))
         elif action == "approve":
-            print(format_plan(plans.plan))
+            _print_report(format_plan(plans.plan))
             report = validate_plan(plans.plan)
             if report.ok and not args.yes and not _confirm("Approve this plan?"):
                 return 1
@@ -372,9 +382,9 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
             show(plan, format_plan_changes(None, plans.notes))
             return 1 if plan.planning_error else 0
         elif action == "task":
-            print(format_task(plans.task_action(args.action, args.task_id, args.note)))
+            _print_report(format_task(plans.task_action(args.action, args.task_id, args.note)))
         elif action == "priority":
-            print(format_task(plans.set_priority(args.task_id, args.level), detail=False))
+            _print_report(format_task(plans.set_priority(args.task_id, args.level), detail=False))
         elif action == "remove":
             plans.remove_task(args.task_id)
             print(f"Removed {args.task_id.upper()} from the draft.")
@@ -382,7 +392,7 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
             plans.add_requirement(args.text)
             print("Requirement recorded. Run `coder plan replan \"...\"` to update the tasks.")
     except PlanError as error:
-        print(str(error), file=sys.stderr)
+        _print_report(str(error), file=sys.stderr)
         return 1
     except ConfigError as error:
         print(f"Configuration error: {error}", file=sys.stderr)
