@@ -47,6 +47,8 @@ id_rsa*
 id_ed25519*
 secrets.*
 credentials.*
+# Source module, not a credential file (it never contains secrets).
+!src/coder_ai/providers/credentials.py
 *.secret
 .netrc
 

@@ -6,6 +6,8 @@ import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
+from coder_ai.providers.credentials import child_environment
+
 Runner = Callable[[Sequence[str], float], str]
 
 
@@ -18,7 +20,7 @@ def run_command(args: Sequence[str], timeout: float) -> str:
         timeout=timeout,
         check=True,
         stdin=subprocess.DEVNULL,
-        env={**os.environ, "LC_ALL": "C"},
+        env={**child_environment(), "LC_ALL": "C"},
     )
     return result.stdout
 

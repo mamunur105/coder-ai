@@ -397,12 +397,13 @@ class CoderApp(App):
 
     def _provider_text(self) -> str:
         """Describe the active provider. Never shows or reads an API key."""
+        from coder_ai.providers.credentials import env_var_name
         from coder_ai.providers.registry import provider_spec
 
         info = self.provider.info
         try:
-            key = ("an API key from the system credential store"
-                   if provider_spec(info.id).requires_api_key else "no API key needed")
+            key = (f"an API key from the OS credential store, or {env_var_name(info.id)} if none "
+                   "is stored" if provider_spec(info.id).requires_api_key else "no API key needed")
         except ValueError:
             key = "API key use unknown"
         return "\n".join([
@@ -901,11 +902,14 @@ class CoderApp(App):
                 self.copy_to_clipboard(content)
             else:
                 command, encoding = native
+                from coder_ai.providers.credentials import child_environment
+
                 subprocess.run(
                     command,
                     input=content.encode(encoding),
                     check=True,
                     timeout=5,
+                    env=child_environment(),
                 )
             self.notify(message)
         except (OSError, subprocess.SubprocessError) as error:

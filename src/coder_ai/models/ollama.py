@@ -12,6 +12,7 @@ import httpx
 from coder_ai.config.settings import Settings, is_loopback_host
 from coder_ai.core.ollama_client import OllamaClient
 from coder_ai.hardware.detector import display_path
+from coder_ai.providers.credentials import child_environment
 from coder_ai.models.schema import (
     STATE_MISCONFIGURED,
     STATE_NOT_INSTALLED,
@@ -51,7 +52,7 @@ def cli_version(path: Path, notes: list[str]) -> str | None:
     try:
         result = subprocess.run(
             [str(path), "--version"], capture_output=True, text=True,
-            timeout=CLI_VERSION_TIMEOUT, stdin=subprocess.DEVNULL,
+            timeout=CLI_VERSION_TIMEOUT, stdin=subprocess.DEVNULL, env=child_environment(),
         )
     except subprocess.TimeoutExpired:
         notes.append(f"`ollama --version` timed out after {CLI_VERSION_TIMEOUT:g}s")

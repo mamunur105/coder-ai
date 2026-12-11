@@ -212,10 +212,16 @@ In the terminal UI, `/provider` shows the active provider; changes are made with
   | Linux | Secret Service (for example GNOME Keyring, or KeePassXC with Secret Service enabled) | A running, unlocked Secret Service provider and a D-Bus session. Headless servers and containers usually have none |
 
 - **If no secure store is available** (extra not installed, no Secret Service, locked keychain, access denied), the command fails with an explanation. CODER AI never stores a key in plain text instead, and it ignores keyring's own backend configuration, so file-based or plain-text keyring backends are never used even if installed.
+- **Environment variable fallback:** each provider that uses a key has its own variable, `CODER_AI_<PROVIDER>_API_KEY` with the provider id in upper case (for a provider `example`, `CODER_AI_EXAMPLE_API_KEY`). No implemented provider uses a key today, so no such variable has any effect yet; Ollama has none. The order is:
+  1. A key stored in the OS credential store is always used first.
+  2. Only if none is stored is the variable read. An empty variable counts as unset; any other value is used exactly as given and must contain no spaces or control characters (at most 4096 characters), or CODER AI stops with an error that names the variable, never its value.
+  3. If the credential store is unavailable, locked or fails, CODER AI reports that and does **not** fall back to the variable.
+
+  Keys from variables are never saved, and CODER AI removes these variables from the environment of programs it starts itself. `coder provider list` and `coder provider key status` say where a key comes from (`API key stored` or `API key from CODER_AI_..._API_KEY`), never what it is.
 - **Keys are never shown:** interactive input is hidden; without a terminal a key is read only with `--stdin`. Keys are never printed, logged, written to the config file, included in error messages or shown by `coder doctor`. Status output only says whether a key is stored.
 - **Limitations:**
   - Anyone who can use your unlocked OS account can usually read its credential store; CODER AI cannot protect a key from them.
-  - API keys are not read from environment variables.
+  - Environment variables are less protected than the OS credential store: depending on your operating system and how CODER AI is started, other processes running as you (and administrators) may be able to read them, and shell history, profiles or service files may keep a copy. Prefer `coder provider key set` where a credential store is available.
   - Real credential-store use has been verified only for availability on macOS; see [Platform support](#platform-support).
 
 An optional `[context]` table limits how much context CODER AI sends (see [Context window and budget](#context-window-and-budget)):

@@ -10,6 +10,7 @@ from unittest import mock
 
 import coder_ai.ui.app as app_module
 from coder_ai.config.settings import Settings
+from coder_ai.providers.credentials import child_environment
 from coder_ai.ui.app import CoderApp, clipboard_command
 
 CODER_SOURCE = Path(app_module.__file__).read_text(encoding="utf-8")
@@ -148,7 +149,8 @@ class CoderAppTests(unittest.IsolatedAsyncioTestCase):
                 app.copy_text("héllo", "Copied!")
 
         run.assert_called_once_with(
-            ["pbcopy"], input="héllo".encode("utf-8"), check=True, timeout=5
+            ["pbcopy"], input="héllo".encode("utf-8"), check=True, timeout=5,
+            env=child_environment(),
         )
 
     async def test_copy_text_reports_clipboard_failure(self) -> None:

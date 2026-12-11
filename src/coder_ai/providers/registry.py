@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -12,6 +13,8 @@ if TYPE_CHECKING:
     from coder_ai.providers.credentials import CredentialStore, Secret
 
 DEFAULT_PROVIDER = "ollama"
+# Provider ids are lower-case letters and digits, so each maps to one distinct key variable.
+PROVIDER_ID_PATTERN = re.compile(r"[a-z][a-z0-9]*")
 # Providers that are implemented. Cloud providers are planned (roadmap phase 6) and are not here.
 PROVIDER_NAMES = ("ollama",)
 
@@ -30,6 +33,11 @@ class ProviderSpec:
     requires_api_key: bool
     description: str
     factory: Callable[[Any, Secret | None], ChatProvider]
+
+    def __post_init__(self) -> None:
+        """Require an id of lower-case letters and digits, so names and variables never clash."""
+        if not PROVIDER_ID_PATTERN.fullmatch(self.id):
+            raise ValueError(f"Provider id {self.id!r} must be lower-case letters and digits.")
 
 
 def _create_ollama(settings: Any, api_key: Secret | None) -> ChatProvider:
@@ -68,12 +76,14 @@ def provider_spec(name: str) -> ProviderSpec:
     return _PROVIDERS[check_provider_name(name)]
 
 
-def create_provider(settings: Any, credentials: CredentialStore | None = None) -> ChatProvider:
+def create_provider(settings: Any, credentials: CredentialStore | None = None,
+                    environ: Mapping[str, str] | None = None) -> ChatProvider:
     """Return the provider named in the settings (Ollama by default), without network access.
 
-    A provider that needs an API key gets it from the system credential store; if none is
-    stored, MissingCredential is raised. Providers without keys never touch the store, and
-    no other provider is ever chosen instead.
+    A provider that needs an API key gets it from the OS credential store or, only if the
+    store has none, from its CODER_AI_<PROVIDER>_API_KEY variable (D-002); if neither has
+    one, MissingCredential is raised. Store failures propagate. Providers without keys never
+    touch either source, and no other provider is ever chosen instead.
     """
     spec = provider_spec(getattr(settings, "provider", DEFAULT_PROVIDER))
     api_key = None
@@ -82,10 +92,14 @@ def create_provider(settings: Any, credentials: CredentialStore | None = None) -
             from coder_ai.providers.credentials import CredentialStore
 
             credentials = CredentialStore()
-        api_key = credentials.get(spec.id)
-        if api_key is None:
+        from coder_ai.providers.credentials import env_var_name
+
+        resolved = credentials.resolve(spec.id, environ)
+        if resolved is None:
             raise MissingCredential(f"{spec.name} needs an API key and none is stored. Save one "
-                                    f"with `coder provider key set {spec.id}`.")
+                                    f"with `coder provider key set {spec.id}`, or set "
+                                    f"{env_var_name(spec.id)}.")
+        api_key = resolved.secret
     return spec.factory(settings, api_key)
 
 

@@ -304,19 +304,32 @@ def run_provider(action: str | None, args: argparse.Namespace) -> int:
     from coder_ai.config.settings import config_path, resolve_settings
     from coder_ai.models.report import clean
     from coder_ai.providers.base import ProviderConfigurationError
-    from coder_ai.providers.credentials import CredentialStore, CredentialStoreError, parse_secret
+    from coder_ai.providers.credentials import (
+        SOURCE_STORE,
+        CredentialStore,
+        CredentialStoreError,
+        env_var_name,
+        parse_secret,
+    )
     from coder_ai.providers.registry import UnknownProviderError, provider_spec, provider_specs
 
     store = CredentialStore()
 
     def key_state(spec) -> str:
-        """Describe whether the provider's key is stored, without showing it."""
+        """Describe where the provider's key comes from, without showing it."""
         if not spec.requires_api_key:
             return "no API key needed"
         try:
-            return "API key stored" if store.has(spec.id) else "no API key stored"
+            resolved = store.resolve(spec.id)
         except CredentialStoreError as error:
             return f"API key unknown ({error})"
+        except ProviderConfigurationError as error:
+            return f"API key invalid ({error})"
+        if resolved is None:
+            return f"no API key stored (save one, or set {env_var_name(spec.id)})"
+        if resolved.source == SOURCE_STORE:
+            return "API key stored"
+        return f"API key from {resolved.variable}"
 
     try:
         if action in (None, "list"):
@@ -335,7 +348,7 @@ def run_provider(action: str | None, args: argparse.Namespace) -> int:
             path = config_path()
             set_configured_provider(path, spec.id)
             print(f"Active provider set to {spec.id} in {path}.")
-            if spec.requires_api_key and key_state(spec) != "API key stored":  # never the value
+            if spec.requires_api_key and key_state(spec).startswith(("no API key", "API key invalid")):
                 print(f"Note: {spec.name} needs an API key. Save one with "
                       f"`coder provider key set {spec.id}`.")
             try:

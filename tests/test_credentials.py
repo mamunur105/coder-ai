@@ -35,16 +35,20 @@ from coder_ai.context.limits import read_context_settings
 from coder_ai.providers import ProviderConfigurationError, ProviderError, create_provider
 from coder_ai.providers import credentials as credentials_module
 from coder_ai.providers import registry
-from coder_ai.providers.base import MissingCredential
+from coder_ai.providers.base import MissingCredential, ProviderInfo
 from coder_ai.providers.credentials import (
     INSTALL_HINT,
     SERVICE,
+    SOURCE_ENVIRONMENT,
+    SOURCE_STORE,
     SYSTEM_BACKENDS,
     CredentialStore,
     CredentialStoreError,
     CredentialStoreLocked,
     CredentialStoreUnavailable,
     Secret,
+    child_environment,
+    env_var_name,
     parse_secret,
     system_backend,
 )
@@ -327,6 +331,169 @@ class CredentialStoreTests(KeyProviderTestCase):
             root.removeHandler(handler)
             root.setLevel(old_level)
         self.assertNoSecret(stream.getvalue(), repr(self.store))
+
+
+class EnvironmentFallbackTests(KeyProviderTestCase):
+    """D-002: the OS store first, then CODER_AI_<PROVIDER>_API_KEY only if the store has no key."""
+
+    def test_variable_names(self) -> None:
+        """Each provider id maps to its own variable; invalid ids are refused."""
+        self.assertEqual(env_var_name("example"), "CODER_AI_EXAMPLE_API_KEY")
+        self.assertEqual(env_var_name("second"), "CODER_AI_SECOND_API_KEY")
+        self.assertEqual(env_var_name("openai2"), "CODER_AI_OPENAI2_API_KEY")
+        for bad in ("Example", "my-provider", "my_provider", "", "a b", "../x", "1st"):
+            with self.subTest(provider_id=bad):
+                with self.assertRaises(ValueError):
+                    env_var_name(bad)
+                with self.assertRaises(ValueError):
+                    ProviderSpec(bad, "X", local=False, requires_api_key=True, description="x",
+                                 factory=lambda settings, key: TextOnlyProvider())
+
+    def test_store_wins_over_environment(self) -> None:
+        """A stored key is used even when the variable is also set."""
+        self.store.save("example", Secret(SECRET))
+        resolved = self.store.resolve("example", {"CODER_AI_EXAMPLE_API_KEY": OTHER_SECRET})
+        self.assertEqual((resolved.secret.reveal(), resolved.source, resolved.variable),
+                         (SECRET, SOURCE_STORE, None))
+        create_provider(Settings(provider="example"), self.store,
+                        {"CODER_AI_EXAMPLE_API_KEY": OTHER_SECRET})
+        self.assertEqual(self.received, [Secret(SECRET)])
+
+    def test_store_key_without_environment(self) -> None:
+        """A stored key is used when no variable is set."""
+        self.store.save("example", Secret(SECRET))
+        self.assertEqual(self.store.resolve("example", {}).source, SOURCE_STORE)
+
+    def test_environment_used_when_store_has_none(self) -> None:
+        """The variable is used only after the store reports no key, and is not written back."""
+        environ = {"CODER_AI_EXAMPLE_API_KEY": SECRET}
+        resolved = self.store.resolve("example", environ)
+        self.assertEqual((resolved.secret.reveal(), resolved.source, resolved.variable),
+                         (SECRET, SOURCE_ENVIRONMENT, "CODER_AI_EXAMPLE_API_KEY"))
+        self.assertEqual([call[0] for call in self.backend.calls], ["get"])
+        create_provider(Settings(provider="example"), self.store, environ)
+        self.assertEqual(self.received, [Secret(SECRET)])
+        self.assertEqual(self.backend.entries, {})
+        self.assertNoSecret(repr(resolved), str(resolved))
+
+    def test_neither_source(self) -> None:
+        """No stored key and no variable: the normalized missing-credential error."""
+        with self.assertRaises(MissingCredential) as caught:
+            create_provider(Settings(provider="example"), self.store, {"OTHER": "x"})
+        self.assertIn("CODER_AI_EXAMPLE_API_KEY", str(caught.exception))
+        self.assertIn("coder provider key set example", str(caught.exception))
+        self.assertIsNone(self.store.resolve("example", {}))
+
+    def test_providers_use_only_their_own_variable(self) -> None:
+        """Another provider's variable is never used."""
+        environ = {"CODER_AI_SECOND_API_KEY": SECRET, "CODER_AI_API_KEY": SECRET}
+        self.assertIsNone(self.store.resolve("example", environ))
+        self.assertEqual(self.store.resolve("second", environ).secret.reveal(), SECRET)
+
+    def test_ollama_checks_no_source(self) -> None:
+        """Ollama never touches the store or the environment."""
+        class Watched(dict):
+            """Fail on any read."""
+
+            def get(self, *args):
+                """Refuse reads."""
+                raise AssertionError("environment read")
+
+            __getitem__ = get
+
+        with mock.patch.object(credentials_module, "system_backend",
+                               side_effect=AssertionError("store used")):
+            create_provider(Settings(), environ=Watched(CODER_AI_OLLAMA_API_KEY=SECRET))
+        with self.assertRaises(ProviderConfigurationError):
+            self.store.resolve("ollama", {"CODER_AI_OLLAMA_API_KEY": SECRET})
+        self.assertEqual(self.backend.calls, [])
+
+    def test_store_failures_never_fall_back(self) -> None:
+        """Unavailable, locked, permission and other store failures propagate; the variable is unused."""
+        environ = {"CODER_AI_EXAMPLE_API_KEY": SECRET}
+
+        def unavailable():
+            """Act like a system without an OS store."""
+            raise CredentialStoreUnavailable("No secure credential store is available.")
+
+        cases = (
+            ("unavailable", CredentialStore(backend_factory=unavailable), CredentialStoreUnavailable),
+            ("locked", CredentialStore(FakeBackend(fail=KeyringLocked("x")), "F"), CredentialStoreLocked),
+            ("permission", CredentialStore(FakeBackend(fail=PermissionError("x")), "F"),
+             CredentialStoreLocked),
+            ("failure", CredentialStore(FakeBackend(fail=RuntimeError("x")), "F"), CredentialStoreError),
+        )
+        for name, store, expected in cases:
+            with self.subTest(case=name):
+                with self.assertRaises(expected):
+                    store.resolve("example", environ)
+                with self.assertRaises(expected):
+                    create_provider(Settings(provider="example"), store, environ)
+        self.assertEqual(self.received, [])
+
+    def test_invalid_values(self) -> None:
+        """Empty means missing; whitespace, control characters and oversized values are refused."""
+        self.assertIsNone(self.store.resolve("example", {"CODER_AI_EXAMPLE_API_KEY": ""}))
+        bad_values = ("   ", "\t\n", f" {SECRET}", f"{SECRET}\n", f"{SECRET}\x1b[2J",
+                      f"{SECRET} {SECRET}", "a" * 4097)
+        for value in bad_values:
+            with self.subTest(length=len(value)):
+                with self.assertRaises(ProviderConfigurationError) as caught:
+                    self.store.resolve("example", {"CODER_AI_EXAMPLE_API_KEY": value})
+                error = caught.exception
+                self.assertIn("CODER_AI_EXAMPLE_API_KEY is set but is not a valid API key", str(error))
+                self.assertIsNone(error.__context__)
+                self.assertNoSecret(str(error), "".join(traceback.format_exception(error)))
+        valid = "k" * 4096
+        self.assertEqual(self.store.resolve("example", {"CODER_AI_EXAMPLE_API_KEY": valid})
+                         .secret.reveal(), valid)
+
+    def test_environment_key_is_not_logged_or_persisted(self) -> None:
+        """Resolving from the environment logs nothing and writes nothing."""
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        root = logging.getLogger()
+        old_level = root.level
+        root.addHandler(handler)
+        root.setLevel(logging.DEBUG)
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / "config.toml"
+            try:
+                with mock.patch.dict(os.environ, {"CODER_AI_EXAMPLE_API_KEY": SECRET}):
+                    create_provider(Settings(provider="example"), self.store)
+                    set_configured_provider(config, "example")
+                    settings, sources = resolve_settings(config, os.environ)
+            finally:
+                root.removeHandler(handler)
+                root.setLevel(old_level)
+            written = "".join(path.read_text() for path in Path(folder).rglob("*") if path.is_file())
+        self.assertEqual(self.received, [Secret(SECRET)])
+        self.assertEqual(self.backend.entries, {})
+        self.assertNoSecret(stream.getvalue(), written, repr(settings), json.dumps(sources),
+                            json.dumps(dataclasses.asdict(settings)))
+
+    def test_child_environment_drops_credential_variables(self) -> None:
+        """Child processes do not inherit provider keys; other variables are kept."""
+        environ = {"PATH": "/bin", "CODER_AI_EXAMPLE_API_KEY": SECRET,
+                   "coder_ai_second_api_key": SECRET, "CODER_AI_MODEL": "m", "LANG": "C"}
+        self.assertEqual(child_environment(environ),
+                         {"PATH": "/bin", "CODER_AI_MODEL": "m", "LANG": "C"})
+
+    def test_launchers_pass_a_scrubbed_environment(self) -> None:
+        """The hardware probe and the Ollama CLI check run without credential variables."""
+        from coder_ai.hardware.probe import run_command
+        from coder_ai.models.ollama import cli_version
+
+        result = mock.Mock(stdout="ollama version is 0.1.0\n", returncode=0)
+        with mock.patch.dict(os.environ, {"CODER_AI_EXAMPLE_API_KEY": SECRET}):
+            with mock.patch("coder_ai.hardware.probe.subprocess.run", return_value=result) as run:
+                run_command(["true"], 1.0)
+            self.assertNotIn("CODER_AI_EXAMPLE_API_KEY", run.call_args.kwargs["env"])
+            self.assertEqual(run.call_args.kwargs["env"]["LC_ALL"], "C")
+            with mock.patch("coder_ai.models.ollama.subprocess.run", return_value=result) as run:
+                cli_version(Path("/usr/local/bin/ollama"), [])
+            self.assertNotIn("CODER_AI_EXAMPLE_API_KEY", run.call_args.kwargs["env"])
+            self.assertIn("PATH", run.call_args.kwargs["env"])
 
 
 class SystemBackendTests(unittest.TestCase):
@@ -707,6 +874,49 @@ class ProviderCliTests(KeyProviderTestCase):
         self.assertEqual(code, 1)
         self.assertIn("Fake Keychain is locked or denied access", errors)
 
+    def test_environment_key_source_is_shown_never_the_value(self) -> None:
+        """list and status name the variable when it supplies the key; the store still wins."""
+        os.environ["CODER_AI_EXAMPLE_API_KEY"] = SECRET
+        code, text, _ = self.run_cli("provider", "list")
+        self.assertEqual(code, 0)
+        self.assertRegex(text, r"example .*API key from CODER_AI_EXAMPLE_API_KEY")
+        self.assertRegex(text, r"second .*no API key stored \(save one, or set CODER_AI_SECOND_API_KEY\)")
+        code, text, _ = self.run_cli("provider", "key", "status")
+        self.assertIn("example: API key from CODER_AI_EXAMPLE_API_KEY", text)
+        self.store.save("example", Secret(OTHER_SECRET))
+        code, text, _ = self.run_cli("provider", "key", "status")
+        self.assertIn("example: API key stored", text)
+        code, text, _ = self.run_cli("provider", "use", "example")
+        self.assertNotIn("needs an API key", text)
+        self.assertNotIn(SECRET, self.config.read_text())
+
+    def test_invalid_environment_key_is_reported_by_name(self) -> None:
+        """An invalid variable is reported without its value; planning-style creation fails."""
+        os.environ["CODER_AI_EXAMPLE_API_KEY"] = f" {SECRET}"
+        code, text, _ = self.run_cli("provider", "list")
+        self.assertEqual(code, 0)
+        self.assertIn("API key invalid (CODER_AI_EXAMPLE_API_KEY is set but is not a valid API key", text)
+
+    def test_store_failure_does_not_use_environment_in_cli(self) -> None:
+        """With a locked store, the CLI reports the store error even if the variable is set."""
+        os.environ["CODER_AI_EXAMPLE_API_KEY"] = SECRET
+        self.backend.fail = KeyringLocked("locked")
+        code, text, _ = self.run_cli("provider", "key", "status")
+        self.assertIn("example: API key unknown (Fake Keychain is locked", text)
+
+    def test_tui_launch_uses_environment_key(self) -> None:
+        """The terminal UI starts with a key from the environment when none is stored."""
+        os.environ["CODER_AI_PROVIDER"] = "example"
+        os.environ["CODER_AI_EXAMPLE_API_KEY"] = SECRET
+        with mock.patch("coder_ai.context.limits.config_path", return_value=self.config), \
+                mock.patch("coder_ai.tools.runtime.ToolRuntime.for_folder"), \
+                mock.patch("coder_ai.context.manager.ContextManager.for_folder"), \
+                mock.patch("coder_ai.ui.app.CoderApp.run") as run:
+            code, _, _ = self.run_cli()
+        self.assertEqual(code, 0)
+        run.assert_called_once()
+        self.assertEqual(self.received, [Secret(SECRET)])
+
     def test_tui_launch_reports_missing_key(self) -> None:
         """The terminal UI does not start when the provider's key is missing."""
         os.environ["CODER_AI_PROVIDER"] = "example"
@@ -765,6 +975,23 @@ class ProviderCommandUITests(ContextUITestCase):
         self.assertIn("no API key needed", text)
         self.assertIn("coder provider use NAME", text)
         self.assertEqual(app.provider.client.requests, [])
+
+    def test_provider_text_for_a_key_provider(self) -> None:
+        """For a key provider, /provider names both sources and reads neither."""
+        app = self.app()
+        provider = TextOnlyProvider()
+        app.provider = provider
+        environ = {"CODER_AI_EXAMPLE_API_KEY": SECRET}
+        with mock.patch.dict(registry._PROVIDERS, {"example": key_provider("example")}), \
+                mock.patch.object(type(provider), "info", new_callable=mock.PropertyMock,
+                                  return_value=ProviderInfo("example", "Example", "https://x", False)), \
+                mock.patch.object(credentials_module, "system_backend",
+                                  side_effect=AssertionError("store used")), \
+                mock.patch.dict(os.environ, environ):
+            text = app._provider_text()
+        self.assertIn("Provider: Example (example), cloud", text)
+        self.assertIn("OS credential store, or CODER_AI_EXAMPLE_API_KEY if none is stored", text)
+        self.assertNotIn(SECRET, text)
 
 
 if __name__ == "__main__":

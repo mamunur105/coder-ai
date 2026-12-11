@@ -160,6 +160,14 @@ Implemented in Phase 3.2 (2026-12-11), following [D-002](ARCHITECTURE_DECISIONS.
   - it is immutable, comparison is constant-time, and `reveal()` is the only way to the value.
 - After saving, the key is read back and compared; a mismatch is an error.
 
+**Resolution order (D-002, `CredentialStore.resolve`, used by `create_provider`, `coder provider` and the TUI launch).**
+1. Ask the OS credential store. A stored key is always used, even if a variable is also set.
+2. Only if the store reports that no key is stored, read the provider's own variable `CODER_AI_<PROVIDER>_API_KEY`. Provider ids are lower-case letters and digits, so every provider has exactly one, distinct variable; there is no generic variable.
+3. An unset or empty variable counts as missing. Any other value must pass the same checks as typed keys (no whitespace or control characters, at most 4096 characters) without being trimmed; otherwise a `ProviderConfigurationError` names the variable, never its value.
+4. If neither source has a key: `MissingCredential`, naming both ways to provide one.
+
+If the store is unavailable, locked, denies access or fails, that error is raised and the variable is **not** used. Keys from the environment are never written anywhere, and CODER AI removes credential variables from the environments of child processes it starts (`child_environment`: clipboard, hardware probes, `ollama --version`; Git already gets a minimal environment). Ollama consults neither source. `coder provider list` and `key status` show the source (`API key stored` or `API key from CODER_AI_X_API_KEY`), never the value.
+
 **Configuration hygiene.** `config/settings.py` rejects any config key named like a credential (`api_key`, `token`, `secret`, `password`, `credentials`, `access_key`, `private_key`, `bearer`, in any table). It names the key, never the value. `Settings` holds no credential fields.
 
 **User interface.**
@@ -173,7 +181,7 @@ Implemented in Phase 3.2 (2026-12-11), following [D-002](ARCHITECTURE_DECISIONS.
 **Limitations:**
 - No implemented provider uses a key yet; key-using providers are exercised only by test doubles.
 - Real credential stores were not exercised by the automated tests, which use an in-memory fake. On macOS, only backend availability was checked against the real system. A real Keychain round-trip needs the project owner's authorization. Windows Credential Manager and Linux Secret Service have not been tested on real systems.
-- Keys are not read from environment variables: the environment-variable part of D-002 Option A was not approved.
+- Environment variables are weaker than the OS store: depending on the operating system and how CODER AI is started, other processes of the same user (and administrators) may be able to read them.
 - A key revealed to a provider is an ordinary Python string in memory while it is used.
 - Per-request consent for sending data to a cloud provider is not part of 3.2 (ADR-015, 6.0).
 

@@ -27,7 +27,7 @@
 | [ADR-017](#adr-017-cost-aware-task-routing) | Cost-aware task routing | Accepted as an architectural goal, 2026-12-01 |
 | [ADR-018](#adr-018-repository-git-configuration-is-untrusted) | Repository Git configuration is untrusted | Implemented (Phase 3.0, task 1), 2026-12-02 |
 | [D-001](#d-001-non-native-tool-calling-models) | Non-native tool-calling models | **PENDING USER APPROVAL** |
-| [D-002](#d-002-credential-storage) | Credential storage | **Storage location decided** 2026-12-11 (OS credential store, no plain-text fallback); environment-variable fallback still open |
+| [D-002](#d-002-credential-storage) | Credential storage | **Decided** 2026-12-11: OS credential store first, `CODER_AI_<PROVIDER>_API_KEY` as fallback only when no key is stored |
 | [D-003](#d-003-tool-and-data-boundary-for-official-cli-agents) | Tool and data boundary for official CLI agents such as Claude Code | **PROPOSED RESOLUTION** (read-only reviewer); pending final approval |
 | [D-004](#d-004-granularity-of-escalation-permission) | Granularity of escalation permission | **PROPOSED RESOLUTION** (separate approval per escalation); pending final approval |
 | [D-005](#d-005-roadmap-alignment-with-the-cost-aware-priority-sequence) | Roadmap alignment with the cost-aware priority sequence | **PENDING USER APPROVAL** (roadmap order unchanged) |
@@ -217,13 +217,19 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
 
 ### D-002: Credential storage
 
-- **Status:** **Storage location decided by the project owner** in the Phase 3.2 task instructions of 2026-12-11.
-  - API keys are kept only in the OS credential store: macOS Keychain, Windows Credential Manager, Linux Secret Service.
-  - Access goes through the `keyring` package, approved there as an optional dependency (`coder-ai[credentials]`).
-  - There is no plain-text or locally encrypted-file fallback. If no OS store is available, a clear error is reported.
-  - Implemented in Phase 3.2 ([Architecture](ARCHITECTURE.md#provider-configuration-and-credentials)).
-  - **Still open:** Option A's environment-variable fallback was not part of that instruction and is not implemented, so keys are never read from environment variables. Scrubbed child-process environments remain required whenever an API provider or CLI adapter launches subprocesses.
-- **Date approved:** 2026-12-11 (storage location only)
+- **Status:** **DECIDED** by the project owner on 2026-12-11: the storage location in the Phase 3.2 task instructions, and the environment-variable fallback in the D-002 implementation instructions. Implemented in Phase 3.2 ([Architecture](ARCHITECTURE.md#provider-configuration-and-credentials)).
+- **Decision:**
+  1. The OS credential store (macOS Keychain, Windows Credential Manager, Linux Secret Service) is the primary credential source. It is accessed through the optional `keyring` package (`coder-ai[credentials]`), restricted to these backends. There is no plain-text or locally encrypted-file storage.
+  2. A provider-specific environment variable, `CODER_AI_<PROVIDER>_API_KEY` (the provider id in upper case), is a fallback. It is used only when the store reports that no key is stored for that provider. If the store is unavailable, locked, denies access or fails, the error is reported and the variable is not used.
+  3. Keys from environment variables are never written to the configuration file or anywhere else.
+  4. Keys never appear in logs, terminal output, error messages, diagnostics or serialized settings.
+  5. No automatic provider switching and no paid-provider fallback.
+- **Consequences:**
+  - Provider ids are restricted to lower-case letters and digits, so each provider has exactly one variable and no two providers can share one. There is no generic key variable.
+  - Ollama uses no key and consults neither source.
+  - CODER AI removes `CODER_AI_<PROVIDER>_API_KEY` variables from the environments of the child processes it starts (clipboard, hardware probes, `ollama --version`). Git already runs with a minimal environment.
+  - Environment variables are weaker than the OS store: depending on the operating system and how CODER AI is started, other processes of the same user (and administrators) may be able to read a process's environment, and shells or service managers may keep the value in history or unit files.
+- **Date approved:** 2026-12-11
 - **Architectural question:** Where does CODER AI keep credentials that *it* needs, such as API keys for explicitly configured cloud API providers?
 - **Context:** The config file must never contain secrets. Official CLI adapters such as Claude Code need no credential storage in CODER AI, because the CLI keeps its own login (ADR-012, ADR-013). D-002 therefore applies only to API keys for providers the user explicitly configures. With Local Only as the default and no API provider planned before Phase 6, nothing needs this storage yet.
 
