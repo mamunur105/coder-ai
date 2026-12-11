@@ -80,6 +80,17 @@ class ScriptedClient:
             raise item
         return item
 
+    async def chat_stream(self, messages, options=None, timeout=180.0, model=None,
+                          keep_alive=None):
+        """Record the request (streaming never sends tools) and stream the next reply's text."""
+        self.requests.append({"messages": json.loads(json.dumps(messages)), "tools": None,
+                              "model": model})
+        item = self.replies.pop(0) if self.replies else reply("done")
+        if isinstance(item, Exception):
+            raise item
+        yield {"message": {"role": "assistant", "content": item.get("content") or ""},
+               "done": True, "done_reason": "stop"}
+
 
 class Recorder:
     """Test tool handlers that record whether they ran."""

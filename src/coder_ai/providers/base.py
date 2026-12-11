@@ -10,12 +10,19 @@ Three things are kept apart:
   a provider supporting native tool calls does not mean every model makes them.
 - Application policy: what CODER AI allows, e.g. tools only for verified models and no automatic
   fallback to another provider. Policy is never decided by a provider.
+
+Requests are synchronous (chat, ask), except streaming: stream_chat is an async generator of
+normalized events (TextDelta, then one StreamEnd), so a task cancellation stops it at once and
+closes its connection (ADR-019). Streaming never carries tools or structured output.
 """
 
 from __future__ import annotations
 
+import asyncio
+import functools
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import aclosing
 from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING, Any
 
@@ -71,6 +78,12 @@ class MissingCredential(ProviderConfigurationError):
     """The provider needs a credential and none is stored for it."""
 
     kind = "missing_credential"
+
+
+class StreamInterrupted(ProviderError):
+    """A stream ended before the provider finished the answer; the text so far is incomplete."""
+
+    kind = "interrupted"
 
 
 @dataclass(frozen=True)
@@ -135,6 +148,33 @@ class ChatReply:
     message: Message | None = None
 
 
+@dataclass(frozen=True)
+class TextDelta:
+    """The next non-empty piece of the assistant's answer text, in order."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class Usage:
+    """Token counts the provider reported for one request; None where it did not report one."""
+
+    prompt_tokens: int | None = None
+    output_tokens: int | None = None
+
+
+@dataclass(frozen=True)
+class StreamEnd:
+    """A stream finished normally; reply.content equals all TextDelta texts joined."""
+
+    reply: ChatReply
+    finish_reason: str | None = None
+    usage: Usage | None = None
+
+
+StreamEvent = TextDelta | StreamEnd
+
+
 class ChatProvider(ABC):
     """A model provider as the application sees it."""
 
@@ -175,6 +215,49 @@ class ChatProvider(ABC):
               output_schema: dict[str, Any] | None, options: GenerationOptions,
               unload_after: bool, timeout: float | None) -> ChatReply:
         """Perform a chat request whose capabilities were already checked."""
+
+    async def stream_chat(self, messages: Sequence[Message], *, model: str | None = None,
+                          options: GenerationOptions | None = None,
+                          timeout: float | None = None) -> AsyncIterator[StreamEvent]:
+        """Yield the answer as TextDelta events, then exactly one StreamEnd.
+
+        A provider without streaming answers through its own chat() and yields the whole text
+        as one delta; no other provider is ever used. Errors are ProviderError exceptions;
+        StreamInterrupted means the stream stopped early. Cancelling the consuming task, or
+        closing the iterator, stops the stream and releases its connection.
+        """
+        messages, model = list(messages), model or self.model
+        options = options or GenerationOptions()
+        if not self.capabilities.streaming:
+            request = functools.partial(self.chat, messages, model=model, options=options,
+                                        timeout=timeout)
+            reply = await asyncio.to_thread(request)
+            if reply.content:
+                yield TextDelta(reply.content)
+            yield StreamEnd(reply)
+            return
+        parts: list[str] = []
+        async with aclosing(self._stream_chat(messages, model=model, options=options,
+                                              timeout=timeout)) as events:
+            async for event in events:
+                if isinstance(event, TextDelta):
+                    if event.text:
+                        parts.append(event.text)
+                        yield event
+                    continue
+                if not isinstance(event, StreamEnd):
+                    raise InvalidResponse(f"{self.info.name} sent an unknown stream event.")
+                if event.reply.content != "".join(parts):
+                    raise InvalidResponse(f"{self.info.name}'s final reply does not match the "
+                                          "streamed text.")
+                yield event
+                return
+        raise StreamInterrupted(f"The {self.info.name} stream ended before the answer was complete.")
+
+    def _stream_chat(self, messages: list[Message], *, model: str, options: GenerationOptions,
+                     timeout: float | None) -> AsyncIterator[StreamEvent]:
+        """Stream a request (an async generator); required when capabilities.streaming is True."""
+        raise UnsupportedCapability(f"{self.info.name} does not support streaming.")
 
     @abstractmethod
     def ask(self, prompt: str) -> str:

@@ -26,6 +26,7 @@
 | [ADR-016](#adr-016-independent-verification-and-definition-of-done) | Independent verification and definition of done | Accepted, 2026-12-01 |
 | [ADR-017](#adr-017-cost-aware-task-routing) | Cost-aware task routing | Accepted as an architectural goal, 2026-12-01 |
 | [ADR-018](#adr-018-repository-git-configuration-is-untrusted) | Repository Git configuration is untrusted | Implemented (Phase 3.0, task 1), 2026-12-02 |
+| [ADR-019](#adr-019-async-streaming-contract-and-cancellation) | Async streaming contract and cancellation | Implemented and verified (Phase 3.3), 2026-12-11 |
 | [D-001](#d-001-non-native-tool-calling-models) | Non-native tool-calling models | **PENDING USER APPROVAL** |
 | [D-002](#d-002-credential-storage) | Credential storage | **Decided** 2026-12-11: OS credential store first, `CODER_AI_<PROVIDER>_API_KEY` as fallback only when no key is stored |
 | [D-003](#d-003-tool-and-data-boundary-for-official-cli-agents) | Tool and data boundary for official CLI agents such as Claude Code | **PROPOSED RESOLUTION** (read-only reviewer); pending final approval |
@@ -189,6 +190,41 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
   - Submodule changes are not reported.
   - Future Git operations must use this runner and add their own operation-specific overrides.
   - Limitations are listed in [Architecture: Git trust boundary](ARCHITECTURE.md#git-trust-boundary).
+
+### ADR-019: Async streaming contract and cancellation
+
+- **Status:** Implemented and verified (Phase 3.3), 2026-12-11: by automated tests and against a running Ollama server (see Verification below). The project owner approved the decisions below before implementation: no CLI streaming, optional usage metadata, async HTTP transport, async cancellation including before the first token, partial answers not saved, tool turns and planning non-streaming, and this ADR.
+- **Context:** Answers arrived all at once, and a plain chat answer could not be cancelled. The blocking request ran in a thread for up to the 180-second read timeout, and a blocking socket read cannot be interrupted safely from another thread.
+- **Decision:**
+  1. **A separate async path.** `ChatProvider.stream_chat` is an async generator. `chat`, `_chat`, `ask` and Ollama's `chat_once`, `chat` and `pull` stay synchronous and unchanged; the provider architecture as a whole is not made async.
+  2. **Async HTTP for streaming only.** Ollama streams `/api/chat` through `httpx.AsyncClient` (an existing dependency), sharing the request-body builder with `chat_once`.
+  3. **Normalized events.** `TextDelta`, then exactly one `StreamEnd` with the complete `ChatReply`, an optional finish reason and optional `Usage`. The deltas joined must equal the final reply. Provider-specific formats stay in the adapter.
+  4. **Errors are exceptions** (`ProviderError` subclasses), not events. `StreamInterrupted` means the stream stopped before the answer was complete.
+  5. **Cancellation is task cancellation.** `asyncio.CancelledError` propagates through the generators, whose `async with` blocks close the response and client. It is never caught and turned into an error or a successful end. There is no cross-thread socket closing.
+  6. **Same-provider fallback.** A provider without streaming answers through its own `chat()` as one delta. There is never automatic switching to another provider or a paid API (ADR-014).
+  7. **Partial answers are shown, not saved.** A stopped or interrupted answer stays visible in the conversation but is not written to conversation memory. A complete answer is saved exactly once.
+  8. **Tool turns and planning stay non-streaming.** Streaming requests carry no tools and no structured output. Streaming does not imply native tool calling; streamed text is never parsed into tool calls (ADR-003, D-001).
+  9. **Output safety.** Streamed text is displayed only through the existing S11 sanitization (`clean_lines`, `SafeRichLog`).
+- **Consequences:**
+  - Two transports exist for Ollama chat: synchronous for whole replies, asynchronous for streaming. Request-body construction and error mapping are shared.
+  - Cancellation is guaranteed on the client side: the connection is closed and no task or worker remains. Whether a server stops generating after a disconnect depends on the provider and is verified separately.
+  - For a provider without streaming, cancelling stops waiting at once, but its blocking request finishes in a background thread.
+  - Streaming tool calls, streaming planning and CLI streaming need their own decision.
+- **Verification (2026-12-11):** the decisions above are unchanged by it.
+  - Automated: 624 tests and 1122 subtests pass with the network blocked and no Keychain calls; with `keyring` hidden, 622 pass and 2 are skipped.
+  - Real Ollama (macOS, Ollama 0.40.18, `qwen2.5-coder:7b`, TUI through Textual's headless test driver):
+    - incremental output;
+    - Escape before the first token and after partial output, with nothing saved;
+    - prompt connection close;
+    - the server stopping generation after the disconnect (seen through the runner's read-only `/slots` endpoint);
+    - `done_reason` `stop` and `length`, and usage equal to `prompt_eval_count` and `eval_count`;
+    - a missing model mapped to `ModelNotFound`;
+    - shutdown mid-answer with no leftover tasks, connections or warnings.
+  - Remaining limits:
+    - a mid-stream `{"error": ...}` event was not triggered on the real server (automated tests only);
+    - other operating systems, Ollama versions and models are untested;
+    - the TUI was not watched in a real terminal window;
+    - HTTP failures show httpx's generic message rather than Ollama's text, as non-streaming requests already do (outside this ADR's scope).
 
 ## Pending decisions
 

@@ -6,10 +6,12 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 
 from rich.text import Text
 from textual import work
 from textual.app import App, ComposeResult
+from textual.worker import Worker
 from textual.containers import Container, Horizontal
 from textual.widgets import Button, Footer, Header, Input, RichLog, Static
 
@@ -29,6 +31,7 @@ from coder_ai.context.limits import ContextOverflow, estimate_tokens
 from coder_ai.context.manager import ContextManager
 from coder_ai.context.report import format_changes, format_project, format_session
 from coder_ai.providers import ChatProvider, create_provider
+from coder_ai.providers.base import StreamEnd, StreamInterrupted, TextDelta
 from coder_ai.models.report import clean_lines
 from coder_ai.tools.capability import (
     CAP_FAILED,
@@ -139,6 +142,60 @@ class SafeRichLog(RichLog):
         return super().write(content, *args, **kwargs)
 
 
+class _StreamView:
+    """Show a streaming answer: finished lines go to the log, the unfinished one to a live line.
+
+    The conversation log only appends, so the line still being written is shown in a separate
+    widget and moved into the log once it ends. All text passes clean_lines; it removes control
+    characters one by one, so an escape sequence split across chunks is removed too.
+    """
+
+    def __init__(self, conversation: RichLog, live: Static, refresh: float) -> None:
+        """Start with no text; the live line is redrawn at most every refresh seconds."""
+        self.conversation = conversation
+        self.live = live
+        self.refresh = refresh
+        self.tail = ""
+        self.started = False
+        self._shown_at = 0.0
+        self._timer = None
+
+    def add(self, text: str) -> None:
+        """Add the next piece of the answer."""
+        self.started = True
+        lines, newline, self.tail = (self.tail + text).rpartition("\n")
+        if newline:
+            self.conversation.write(Text(clean_lines(lines)))
+        self._show_live()
+
+    def _show_live(self) -> None:
+        """Redraw the unfinished line now, or schedule one redraw if it was just redrawn."""
+        wait = self._shown_at + self.refresh - time.monotonic()
+        if wait > 0:
+            if self._timer is None:
+                self._timer = self.live.set_timer(wait, self._redraw)
+            return
+        self._redraw()
+
+    def _redraw(self) -> None:
+        """Show the current unfinished line, hiding the live widget when it is empty."""
+        self._timer = None
+        self._shown_at = time.monotonic()
+        self.live.update(Text(clean_lines(self.tail)))
+        self.live.display = bool(self.tail)
+
+    def finish(self) -> None:
+        """Move the unfinished line into the log and hide the live widget."""
+        if self._timer is not None:
+            self._timer.stop()
+            self._timer = None
+        if self.tail:
+            self.conversation.write(Text(clean_lines(self.tail)))
+            self.tail = ""
+        self.live.update("")
+        self.live.display = False
+
+
 class _ApprovalWaiter:
     """Carry one approval answer from the UI thread to a tool worker thread."""
 
@@ -156,7 +213,9 @@ class _ApprovalWaiter:
 class CoderApp(App):
     """Provide the interactive CODER AI terminal interface."""
 
-    BINDINGS = [("escape", "stop_tools", "Stop tools")]
+    BINDINGS = [("escape", "stop_tools", "Stop")]
+    # The streaming answer's unfinished line is redrawn at most this often (seconds).
+    LIVE_REFRESH = 0.05
 
     TITLE = "CODER AI"
     SUB_TITLE = "Hybrid AI Development System"
@@ -190,6 +249,13 @@ class CoderApp(App):
         border: round #374151;
         padding: 1;
         background: #151922;
+    }
+
+    #live-answer {
+        height: auto;
+        max-height: 8;
+        padding: 0 2;
+        display: none;
     }
 
     #prompt {
@@ -237,6 +303,8 @@ class CoderApp(App):
         self._plan_cancel: threading.Event | None = None
         self.capability: Capability | None = None
         self._turn: TurnState | None = None
+        self._chat_worker: Worker | None = None
+        self._chat_stop_requested = False
         settings = settings or Settings()
         # Creating the provider never contacts it; Ollama is the default.
         self.provider: ChatProvider = create_provider(settings)
@@ -296,6 +364,8 @@ class CoderApp(App):
                 markup=True,
                 wrap=True,
             )
+
+            yield Static("", id="live-answer", markup=False)
 
             yield Input(
                 placeholder="Describe what you want to build...",
@@ -765,7 +835,10 @@ class CoderApp(App):
         prompt_input.focus()
 
     def action_stop_tools(self) -> None:
-        """Stop the running tool turn after the current step, or cancel planning."""
+        """Stop a streaming answer at once, the running tool turn after its step, or planning."""
+        if self._chat_worker is not None and not self._chat_stop_requested:
+            self._chat_stop_requested = True
+            self._chat_worker.cancel()
         if self._plan_cancel is not None and not self._plan_cancel.is_set():
             self._plan_cancel.set()
             self._note("Cancelling planning; the model's reply will be discarded and your "
@@ -775,7 +848,9 @@ class CoderApp(App):
             self._note("Stopping after the current step...")
 
     def on_unmount(self) -> None:
-        """Cancel any running turn or planning so worker threads can finish."""
+        """Cancel any streaming answer, running turn or planning so workers can finish."""
+        if self._chat_worker is not None:
+            self._chat_worker.cancel()
         if self._plan_cancel is not None:
             self._plan_cancel.set()
         if self._turn is not None:
@@ -817,6 +892,9 @@ class CoderApp(App):
 
         if self.tools_active():
             self.run_tool_turn(prompt)
+        elif self.context is not None:
+            self._chat_stop_requested = False
+            self._chat_worker = self.stream_answer(prompt)
         else:
             self.ask_model(prompt)
 
@@ -861,8 +939,77 @@ class CoderApp(App):
             prompt_input.disabled = False
             prompt_input.focus()
 
+    @work(exclusive=True, group="chat")
+    async def stream_answer(self, prompt: str) -> None:
+        """Stream the answer to a prompt with project context and memory into the conversation.
+
+        Runs as a task on the UI's event loop, so Escape or closing the app cancels it at once,
+        even before the first token, and the provider closes its connection. Only a complete
+        answer is saved to memory; a stopped or interrupted one stays visible but is not saved.
+        """
+        conversation = self.query_one("#conversation", RichLog)
+        live = self.query_one("#live-answer", Static)
+        view = _StreamView(conversation, live, self.LIVE_REFRESH)
+        closing = False
+        try:
+            try:
+                built = await asyncio.to_thread(self.context.prepare, prompt, self.provider,
+                                                self.provider.model)
+            except ContextOverflow as error:
+                self._note(str(error), "bold red")
+                self.query_one("#status", Static).update(self.status_line())
+                return
+            async for event in self.provider.stream_chat(built.messages):
+                if isinstance(event, TextDelta):
+                    if not view.started:
+                        conversation.write(Text(f"{self.model_label}:", style="bold green"))
+                        self.query_one("#status", Static).update(self.status_line("generating..."))
+                    view.add(event.text)
+                elif isinstance(event, StreamEnd):
+                    self._chat_worker = None  # Complete: Escape no longer stops this answer.
+                    if not view.started:
+                        conversation.write(Text(f"{self.model_label}:", style="bold green"))
+                    view.finish()
+                    response = event.reply.content
+                    self.context.record_exchange(prompt, response)
+                    self.last_answer = response
+                    self.conversation_history.append(f"{self.model_label}:\n{response}")
+                    self.query_one("#status", Static).update(self.status_line("connected"))
+                    self._context_notice()
+        except asyncio.CancelledError:
+            closing = not self._chat_stop_requested  # Shutdown: the widgets may be gone.
+            if not closing:
+                view.finish()
+                self._note("Stopped: the answer was cut short and not saved to the conversation."
+                           if view.started else "Stopped before the model answered; nothing "
+                           "was saved.")
+                self.query_one("#status", Static).update(self.status_line("connected"))
+            raise
+        except StreamInterrupted as error:
+            view.finish()
+            self._note(f"Interrupted: {error} The partial answer above was not saved.",
+                       "bold red")
+            self.query_one("#status", Static).update(
+                self.status_line(f"connection error, check {self.provider.info.name}"))
+        except Exception as error:  # Shown like the non-streaming path; the app keeps running.
+            view.finish()
+            conversation.write("[bold red]Connection Error:[/bold red]")
+            conversation.write(Text(str(error)))
+            self.query_one("#status", Static).update(
+                self.status_line(f"connection error, check {self.provider.info.name}"))
+        finally:
+            self._chat_worker = None
+            if not closing:
+                prompt_input = self.query_one("#prompt", Input)
+                prompt_input.disabled = False
+                prompt_input.focus()
+
     async def _ask_with_context(self, prompt: str) -> str | None:
-        """Send the prompt with project context and memory; None if it could not fit."""
+        """Send the prompt with project context and memory; None if it could not fit.
+
+        The interactive UI streams instead (stream_answer); this non-streaming path is kept for
+        callers that want the whole answer at once.
+        """
         try:
             built = await asyncio.to_thread(self.context.prepare, prompt, self.provider,
                                             self.provider.model)

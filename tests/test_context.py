@@ -83,6 +83,17 @@ class FakeOllama:
         self.requests.append(json.loads(json.dumps(messages)))
         return {"role": "assistant", "content": self.replies.pop(0) if self.replies else "ok"}
 
+    async def chat_stream(self, messages, options=None, timeout=180.0, model=None,
+                          keep_alive=None):
+        """Record the messages and stream the next reply as two chunks and a final event."""
+        self.requests.append(json.loads(json.dumps(messages)))
+        text = self.replies.pop(0) if self.replies else "ok"
+        middle = len(text) // 2
+        for piece in (text[:middle], text[middle:]):
+            yield {"message": {"role": "assistant", "content": piece}, "done": False}
+        yield {"message": {"role": "assistant", "content": ""}, "done": True,
+               "done_reason": "stop"}
+
 
 class ProjectTestCase(unittest.TestCase):
     """Provide a temporary project folder and context store."""

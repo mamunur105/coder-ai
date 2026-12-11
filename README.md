@@ -33,6 +33,7 @@ These version-controlled documents are the source of truth for the project. Read
 - Interactive Textual terminal UI with a scrolling conversation view
 - Chat with a local Ollama model (default `qwen2.5-coder:7b`)
 - Non-blocking requests, so the UI stays responsive while the model thinks
+- Streaming chat answers in the terminal UI: text appears as the model writes it, and **Esc** stops the answer at once, even before the first word arrives (the text so far stays visible but is not saved to the conversation)
 - Copy the last answer or the whole conversation to the clipboard
 - `coder` and `coder-ai` commands, plus `--version` and `--help`
 - `coder doctor`: checks Python, configuration, Ollama connectivity and installed models
@@ -53,7 +54,6 @@ These version-controlled documents are the source of truth for the project. Read
 The detailed, phased plan is in [docs/ROADMAP.md](docs/ROADMAP.md). In summary:
 
 - Model selector and live provider status in the UI
-- Streaming responses
 - Project-aware agents that carry out approved plans: coding, testing and review
 - Safety layer: project-only file access, approval before writes, deletions and risky commands
 - Optional external providers through explicit configuration, including the official Claude Code CLI with your own login
@@ -114,7 +114,7 @@ coder --version
 coder --help
 ```
 
-In the terminal, type a request and press **Enter**. Press **Ctrl+Q** to exit. Type `/help` for the context commands described in [Project and conversation context](#project-and-conversation-context), and `/plan help` for [planning](#planning-and-task-tracking).
+In the terminal, type a request and press **Enter**. The answer appears as the model writes it; press **Esc** to stop it. A stopped answer stays on screen but is not saved to the conversation memory. Press **Ctrl+Q** to exit. Type `/help` for the context commands described in [Project and conversation context](#project-and-conversation-context), and `/plan help` for [planning](#planning-and-task-tracking).
 
 Without installing, you can also run `python coder.py` or `PYTHONPATH=src python -m coder_ai` from the repository root, as long as the dependencies are installed.
 
@@ -730,7 +730,10 @@ Secure credential storage (`coder provider key`): the code paths are covered by 
 ## Known limitations
 
 - Conversation history is kept per project and sent with each request, but only the newest messages that fit the context window are included (older ones are dropped, not summarized), and each conversation keeps at most 200 messages. In a refused folder (your home folder or the filesystem root) history is kept in memory only and lost when you quit. See [Conversation memory](#conversation-memory).
-- Responses arrive all at once rather than streaming.
+- Only plain chat answers in the terminal UI stream. Answers with project tools, planning (`/plan`, `coder plan`) and all CLI commands still arrive all at once.
+- Streaming was checked against a real Ollama server only on macOS with Ollama 0.40.18 and `qwen2.5-coder:7b`, with the terminal UI driven by Textual's headless test driver rather than watched in a terminal window. There, stopping an answer closed the connection and Ollama stopped generating within about 0.1 seconds. Other operating systems, Ollama versions and models have not been tested.
+- An error that Ollama reports in the middle of a streamed answer has not been triggered on a real server; its handling is covered by automated tests only.
+- When an Ollama request fails over HTTP (for example, a model that is not installed), the message shows the generic HTTP error rather than Ollama's own wording. Non-streaming requests behave the same way.
 - External supervisors are not implemented yet; the status line always shows "External Supervisor: Not configured".
 - When no native clipboard tool is found, copying relies on the terminal's OSC 52 support, which some terminals block.
 - Tested only with Textual 8.2.8 and Python 3.12.
@@ -806,7 +809,7 @@ Planned premium integrations (such as the official Claude Code CLI) will send pr
 
 Git status is read through a hardened runner designed not to run programs named in a repository's configuration (known limits are listed in [Architecture: Git trust boundary](docs/ARCHITECTURE.md#git-trust-boundary)), and it does not inherit your Git environment or configuration. Repositories it cannot trust get no Git status (see [Git safety](#git-safety) and [Architecture R-05](docs/ARCHITECTURE.md#known-architectural-risks-and-findings)).
 
-File names, project files and model replies are untrusted, so CODER AI removes terminal control characters (such as ESC, BEL and C1 codes) before showing text in the CLI or the terminal UI. Escape sequences therefore cannot clear your screen, change the window title or write to your clipboard; their printable remainder stays visible, and line breaks and tabs are kept. JSON output keeps the exact values, with control characters escaped as `\u00XX`. Unicode direction and invisible characters are not removed. Regression tests: `tests/test_terminal_output.py` ([Architecture R-14](docs/ARCHITECTURE.md#known-architectural-risks-and-findings)).
+File names, project files and model replies are untrusted, so CODER AI removes terminal control characters (such as ESC, BEL and C1 codes) before showing text in the CLI or the terminal UI. Escape sequences therefore cannot clear your screen, change the window title or write to your clipboard; their printable remainder stays visible, and line breaks and tabs are kept. JSON output keeps the exact values, with control characters escaped as `\u00XX`. Unicode direction and invisible characters are not removed. Streamed answers are cleaned piece by piece, which also removes sequences split across pieces. Regression tests: `tests/test_terminal_output.py` and, for streamed text, `tests/test_streaming.py` ([Architecture R-14](docs/ARCHITECTURE.md#known-architectural-risks-and-findings)).
 
 ## License
 

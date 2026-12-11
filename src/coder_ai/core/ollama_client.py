@@ -1,13 +1,15 @@
 """Provide communication with the local Ollama API."""
 
 import json
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 import httpx
 
 DEFAULT_MODEL = "qwen2.5-coder:7b"
 DEFAULT_BASE_URL = "http://localhost:11434"
+# Streaming: connecting may take at most this long; reads wait up to the request timeout.
+STREAM_CONNECT_TIMEOUT = 10.0
 
 
 def _json_object(response: httpx.Response, endpoint: str) -> dict[str, Any]:
@@ -25,10 +27,15 @@ class OllamaClient:
         self,
         model: str = DEFAULT_MODEL,
         base_url: str = DEFAULT_BASE_URL,
+        stream_transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        """Initialize the Ollama client configuration."""
+        """Initialize the Ollama client configuration.
+
+        stream_transport replaces the network for chat_stream (used by tests).
+        """
         self.model = model
         self.base_url = base_url.rstrip("/")
+        self.stream_transport = stream_transport
 
     def version(self, timeout: float = 3.0) -> str:
         """Return the Ollama server version, raising if it is unreachable."""
@@ -69,8 +76,22 @@ class OllamaClient:
 
         format asks Ollama for JSON output matching a schema; the reply must still be validated.
         """
+        payload = self._chat_payload(messages, model=model, stream=False, tools=tools,
+                                     options=options, keep_alive=keep_alive, format=format)
+        response = httpx.post(f"{self.base_url}/api/chat", json=payload, timeout=timeout)
+        response.raise_for_status()
+        message = _json_object(response, "/api/chat").get("message")
+        if not isinstance(message, dict):
+            raise ValueError("Malformed /api/chat response: no message")
+        return message
+
+    def _chat_payload(self, messages: list[dict[str, Any]], *, model: str | None, stream: bool,
+                      tools: list[dict[str, Any]] | None = None,
+                      options: dict[str, Any] | None = None, keep_alive: str | int | None = None,
+                      format: str | dict[str, Any] | None = None) -> dict[str, Any]:
+        """Return the /api/chat request body shared by chat_once and chat_stream."""
         payload: dict[str, Any] = {"model": model or self.model, "messages": messages,
-                                   "stream": False}
+                                   "stream": stream}
         if format is not None:
             payload["format"] = format
         if keep_alive is not None:
@@ -79,12 +100,41 @@ class OllamaClient:
             payload["tools"] = tools
         if options:
             payload["options"] = options
-        response = httpx.post(f"{self.base_url}/api/chat", json=payload, timeout=timeout)
-        response.raise_for_status()
-        message = _json_object(response, "/api/chat").get("message")
-        if not isinstance(message, dict):
-            raise ValueError("Malformed /api/chat response: no message")
-        return message
+        return payload
+
+    async def chat_stream(
+        self,
+        messages: list[dict[str, Any]],
+        options: dict[str, Any] | None = None,
+        timeout: float = 180.0,
+        model: str | None = None,
+        keep_alive: str | int | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Stream one chat request, yielding each NDJSON event of /api/chat as a dict.
+
+        timeout limits connecting and each wait for the next event, not the whole answer.
+        Raises httpx errors for transport and HTTP failures and ValueError for malformed
+        events (without their content). Closing the iterator, or cancelling the task that
+        consumes it, closes the response and the client at once.
+        """
+        payload = self._chat_payload(messages, model=model, stream=True, options=options,
+                                     keep_alive=keep_alive)
+        limits = httpx.Timeout(timeout, connect=min(timeout, STREAM_CONNECT_TIMEOUT))
+        async with httpx.AsyncClient(timeout=limits, transport=self.stream_transport) as client:
+            async with client.stream("POST", f"{self.base_url}/api/chat", json=payload) as response:
+                if response.status_code >= 400:
+                    await response.aread()
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    if not line.strip():
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        raise ValueError("Malformed /api/chat stream event: not JSON") from None
+                    if not isinstance(event, dict):
+                        raise ValueError("Malformed /api/chat stream event: not a JSON object")
+                    yield event
 
     def pull(self, name: str, stall_timeout: float = 300.0) -> Iterator[dict[str, Any]]:
         """Download one model through the local Ollama API, yielding progress events.

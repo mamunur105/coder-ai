@@ -43,7 +43,7 @@ Legend: **Implemented** = in code with tests · **Partial** = foundation exists,
 | Logging | Partial | Log folder is created; nothing is written |
 | Provider-neutral interface | Implemented (3.1) | `providers/`: `ChatProvider` contract, capabilities, normalized errors; Ollama adapter; provider selection. See [Provider-neutral interface](#provider-neutral-interface) |
 | Provider configuration, credentials | Implemented (3.2); automated verification complete (fake credential store); real OS store verification pending | `providers/registry.py` (provider descriptions, selection), `providers/credentials.py` (OS credential store only, D-002), `config/editor.py` (`coder provider use`), secrets rejected in the config file. See [Provider configuration and credentials](#provider-configuration-and-credentials) |
-| Streaming | Planned (3.3) | |
+| Streaming and chat cancellation | Done (3.3); verified by automated tests (in-memory HTTP streams) and against a running Ollama server (macOS, Ollama 0.40.18, `qwen2.5-coder:7b`) | `providers/base.py` (`stream_chat`, events), `providers/ollama.py`, `core/ollama_client.py` (`chat_stream`), `ui/app.py` (`stream_answer`). TUI chat only; tool turns and planning do not stream. See [Streaming and cancellation](#streaming-and-cancellation) |
 | Model registry, model selector in UI | Planned (3.4) | |
 | Audit journal | Planned (3.5) | |
 | Policy engine, prompt-injection hardening | Planned (4.1, 4.2) | |
@@ -84,10 +84,11 @@ Implemented in Phase 3.1 ([ADR-001](ARCHITECTURE_DECISIONS.md#adr-001-provider-i
 | `capabilities` | What the provider's API supports (`ProviderCapabilities`): chat, structured output, native tool calling, streaming, model listing, model identity, context-window information |
 | `model` | The configured model |
 | `chat(messages, tools=, output_schema=, options=, unload_after=, timeout=)` | One non-streaming request. Returns a `ChatReply` (text, structured tool calls, any tool-call format problem, and the assistant message for the history). Tools or a schema the provider does not support raise `UnsupportedCapability` before anything is sent |
+| `stream_chat(messages, model=, options=, timeout=)` | Async generator: the answer as `TextDelta` events, then exactly one `StreamEnd`. No tools or structured output. Providers without streaming answer through their own `chat()` as one piece. See [Streaming and cancellation](#streaming-and-cancellation) |
 | `ask(prompt)` | One prompt without history |
 | `tool_definitions`, `list_models`, `model_build`, `runtime_context`, `max_context` | Optional. The defaults report "unsupported" or "unknown"; they never pretend a capability exists |
 
-**Normalized errors.** Every failure is a `ProviderError`: `ProviderUnavailable`, `ProviderTimeout`, `ModelNotFound`, `InvalidResponse`, `UnsupportedCapability`, or the base class for other request failures. Messages keep the original text and never contain credentials. Unrelated programming errors are not converted, so they still surface.
+**Normalized errors.** Every failure is a `ProviderError`: `ProviderUnavailable`, `ProviderTimeout`, `ModelNotFound`, `InvalidResponse`, `UnsupportedCapability`, `StreamInterrupted` (a stream stopped before the answer was complete), or the base class for other request failures. Messages keep the original text and never contain credentials. Unrelated programming errors are not converted, so they still surface.
 
 **Three separate layers of capability:**
 1. **Provider capabilities:** reported by the adapter (`ProviderCapabilities`).
@@ -99,11 +100,76 @@ Implemented in Phase 3.1 ([ADR-001](ARCHITECTURE_DECISIONS.md#adr-001-provider-i
 - context lengths from `/api/ps` and `/api/show`, and model digests from `/api/tags`;
 - the mapping of HTTP errors to provider errors.
 
-It wraps the low-level `core/ollama_client.py`. Streaming is not implemented, so it is reported as unsupported (3.3).
+It wraps the low-level `core/ollama_client.py`. It streams `/api/chat` (`"stream": true`, NDJSON) and reports `streaming` as supported.
 
 **Deliberately outside the interface:**
 - Local model management stays Ollama-specific: detection, inventory, compatibility, consented downloads, setup, `coder doctor` and `coder tools test` (`models/`, `setup/`, `compatibility/`, `hardware/`).
 - It uses `OllamaClient` directly and becomes the local-provider part of the model registry (3.4).
+
+### Streaming and cancellation
+
+Phase 3.3, decided in [ADR-019](ARCHITECTURE_DECISIONS.md#adr-019-async-streaming-contract-and-cancellation). Done: verified by automated tests against in-memory HTTP streams and against a running Ollama server (see [Verification](#streaming-verification)).
+
+**Two paths.** Every existing request stays synchronous: `chat`, `ask`, `OllamaClient.chat_once`, `chat` and `pull`, the tool loop, the tool-call test, planning and setup. Only `ChatProvider.stream_chat` is asynchronous. It is an async generator running on the UI's event loop, with `httpx.AsyncClient` as its transport, so cancelling the task stops it at once, even while waiting for the first token.
+
+**Events (`providers/base.py`).**
+- `TextDelta(text)`: the next non-empty piece of the answer.
+- `StreamEnd(reply, finish_reason, usage)`: the complete `ChatReply`, the provider's finish reason (Ollama's `done_reason`), and `Usage(prompt_tokens, output_tokens)` when the provider reports counts.
+- Rules, enforced by `stream_chat`:
+  - zero or more deltas, then exactly one `StreamEnd`, and nothing after it;
+  - the deltas joined equal `StreamEnd.reply.content` (otherwise `InvalidResponse`);
+  - errors are raised as `ProviderError`s, not sent as events, and a stream that stops early raises `StreamInterrupted`;
+  - cancellation is `asyncio.CancelledError`, never turned into an error or a `StreamEnd`.
+- There are no tool-call events. Streaming carries no tools and no structured output, and **streaming does not imply native tool calling**: the two are separate capabilities.
+
+**Providers without streaming.** When `capabilities.streaming` is false, `stream_chat` calls the same provider's `chat()` in a worker thread and yields the answer as one delta. No other provider is ever used and there is no paid fallback (ADR-014). Cancelling such a request stops waiting at once, but the worker thread finishes its blocking request in the background; this applies to no current provider, since Ollama streams.
+
+**Ollama (`core/ollama_client.py`, `providers/ollama.py`).**
+- `OllamaClient.chat_stream` builds its request body with `_chat_payload`, the same builder `chat_once` uses, plus `"stream": true`.
+  - The timeout limits connecting (at most 10 s) and each wait for the next line, not the whole answer.
+  - Lines are decoded incrementally, so UTF-8 characters and lines split across network chunks are handled; blank lines are skipped.
+  - An HTTP error body is read before the error is raised. Lines that are not JSON objects raise an error that does not include their content.
+  - The `AsyncClient` and the response are closed by `async with` when the stream ends, fails, is closed or is cancelled.
+- `OllamaProvider._stream_chat` turns each event's `message.content` into a delta. `message.thinking` and `message.tool_calls` are ignored, and text is never parsed into tool calls.
+  - An `{"error": ...}` event raises `ProviderError` with the text cleaned of control characters and shortened.
+  - A connection or read failure before any text uses the normal error mapping (`ProviderUnavailable`, `ProviderTimeout`). After text has arrived, it raises `StreamInterrupted`, as does a stream that ends without `done: true`.
+
+**TUI (`ui/app.py`).**
+- Normal chat with project context runs in `stream_answer`, an async Textual worker (`exclusive=True`, group `chat`). Tool turns (`run_tool_turn`) and `/plan` are unchanged and do not stream.
+- Rendering. The conversation log only appends, so `_StreamView` handles the answer in progress:
+  - finished lines go to `#conversation`;
+  - the unfinished line is shown in a hidden-when-empty `#live-answer` widget, redrawn at most every 50 ms;
+  - the model's name and the "generating..." status appear with the first text.
+- Sanitization. All streamed text passes `clean_lines` (S11). It removes control characters one by one, so an escape sequence split across chunks is removed too.
+- Completion. On `StreamEnd`:
+  - the last line is moved into the log;
+  - the exchange is saved once with `record_exchange`, with no `await` in between, so it cannot be cut in half;
+  - `last_answer` is set, and the prompt is re-enabled.
+- Escape (`action_stop_tools`) cancels the worker:
+  1. the `CancelledError` propagates through `stream_chat` and `chat_stream`, closing the HTTP response and client;
+  2. the partial text stays visible, with a "Stopped" note;
+  3. nothing is saved and `last_answer` is unchanged;
+  4. the prompt is re-enabled.
+
+  Once `StreamEnd` arrives, Escape no longer stops that answer. Escape still stops tool turns and planning as before.
+- Closing the app. `on_unmount` cancels the worker, and Textual cancels all workers on shutdown, so quitting does not wait for a read timeout.
+- Errors. `StreamInterrupted` keeps the partial text and shows an "Interrupted" note; nothing is saved. Other errors use the existing "Connection Error" display.
+
+**Partial answers are not persisted.** Text from a stopped or interrupted answer is only displayed. It is never passed to `record_exchange`, so it is not in conversation memory, `last_answer` or later requests. Only an answer that reached `StreamEnd` is saved, and exactly once.
+
+**Client cancellation and server cancellation are separate.** CODER AI controls only the client side: cancelling the task closes the HTTP response and the `AsyncClient`, and no task or worker remains. Whether generation then stops is up to the server. For Ollama this was checked on the real server: after a disconnect its model process stopped generating (see below). Other providers must be checked separately.
+
+<a id="streaming-verification"></a>**Verification.** Automated tests (`tests/test_streaming.py`) use in-memory HTTP streams. The real check ran on macOS with Ollama 0.40.18 and `qwen2.5-coder:7b`, driving the real application code through Textual's headless test driver (not watched in a terminal window):
+- Text arrived incrementally; with the model already loaded, the first piece came after about 0.12–0.13 s. The pieces joined always equalled the final reply.
+- Escape before the first token and after partial output stopped the answer, and nothing was saved. CODER AI's connection closed at once.
+- Ollama's model process stopped generating within about 0.1 s of the disconnect, both before the first token and after partial output. This was read from the runner's read-only `/slots` status endpoint.
+- `done_reason` values `stop` and `length` were passed through; `Usage` matched Ollama's `prompt_eval_count` and `eval_count`.
+- A missing model returned HTTP 404 with a JSON `{"error": ...}` body before streaming started, mapped to `ModelNotFound`.
+- Closing the app mid-answer cancelled the request, with no leftover tasks, open connections or warnings.
+
+Not verified on a real server: an `{"error": ...}` event in the middle of a stream (automated tests only), other operating systems, Ollama versions and models. HTTP failures show httpx's generic message rather than Ollama's error text; non-streaming requests already behave this way.
+
+**Not streamed:** the CLI (no command shows a free-form answer), tool turns, planning, the tool-call test and setup's inference check. The UI without project context (used only in tests) also keeps the non-streaming `ask()` path.
 
 **Selection (`providers/registry.py`).**
 - `create_provider(settings)` builds the configured provider without any network access.
@@ -340,7 +406,7 @@ Execution is sequential first. Parallel work is optional and only for tasks with
 | R-11 | Cloud handoffs will contain project content | Sensitive data must be redacted and egress explicitly permitted | 6.0 |
 | R-12 | The test suite could not be run during the 2026-11-29 investigation (no environment with dependencies). **Addressed in Phase 3.0, task 3 (2026-12-10):** the README documents the test environment, and `constraints.txt` records the verified dependency versions. The documented steps were followed in a fresh copy with a new virtual environment and an isolated home folder: 474 tests passed (979 subtests) with Python 3.12.16. | Remaining limit: only Python 3.12 on macOS (Apple Silicon) was verified; Python 3.11 and 3.13, Linux and Windows were not. There is no CI | 3.0 |
 | R-13 | Official CLI agents such as Claude Code have their own tools and read files themselves; project-level CLI configuration (settings, hooks, MCP servers) in an untrusted repository is untrusted input; CLI tools may switch to API-key billing when such a key is in their environment | Bypassing the executor, the egress gate or the "no automatic paid API" rule if launched carelessly. CLI permission modes are vendor-controlled and can change between versions, so they must be re-tested for every supported version | D-003, ADR-012, ADR-014 |
-| R-14 | CLI reports and the Textual UI printed untrusted text without removing terminal control characters: project file names, manifest dependency and script names, README descriptions and session notes (`context/report.py`), model-written plans (`agent/report.py`), and chat replies, tool events and status lines in the terminal UI. Plan JSON (`ensure_ascii=False`) passed C1 controls through. Rich and Textual remove only a few control codes and pass ESC and C1 through. Verified 2026-12-01 (CLI) and 2026-12-10 (terminal UI) | **Security (Medium):** a malicious repository or model reply could inject terminal escape sequences into CLI and terminal UI output. Possible effects depend on the terminal: clearing or recolouring the screen, changing the window title, spoofing output, or writing to the clipboard (OSC 52) where the terminal allows it. **Addressed in S11 (2026-12-10):** text output passes through `models/report.clean_lines()` (removes C0 except newline and tab, DEL and C1) at the CLI and terminal UI boundaries (`cli.py`, `ui/app.py` `SafeRichLog` and status lines, `ui/approval.py`); plan JSON uses `models/report.json_text()`, which escapes these characters as `\u00XX` and keeps the values unchanged. Regression tests: `tests/test_terminal_output.py`. Not covered: Unicode bidirectional and invisible characters (display spoofing, not terminal control) | S11 (before 3.1) |
+| R-14 | CLI reports and the Textual UI printed untrusted text without removing terminal control characters: project file names, manifest dependency and script names, README descriptions and session notes (`context/report.py`), model-written plans (`agent/report.py`), and chat replies, tool events and status lines in the terminal UI. Plan JSON (`ensure_ascii=False`) passed C1 controls through. Rich and Textual remove only a few control codes and pass ESC and C1 through. Verified 2026-12-01 (CLI) and 2026-12-10 (terminal UI) | **Security (Medium):** a malicious repository or model reply could inject terminal escape sequences into CLI and terminal UI output. Possible effects depend on the terminal: clearing or recolouring the screen, changing the window title, spoofing output, or writing to the clipboard (OSC 52) where the terminal allows it. **Addressed in S11 (2026-12-10):** text output passes through `models/report.clean_lines()` (removes C0 except newline and tab, DEL and C1) at the CLI and terminal UI boundaries (`cli.py`, `ui/app.py` `SafeRichLog` and status lines, `ui/approval.py`); plan JSON uses `models/report.json_text()`, which escapes these characters as `\u00XX` and keeps the values unchanged. Regression tests: `tests/test_terminal_output.py`; streamed chat text (3.3), including sequences split across chunks: `tests/test_streaming.py`. Not covered: Unicode bidirectional and invisible characters (display spoofing, not terminal control) | S11 (before 3.1) |
 
 ### Known documentation inaccuracies
 

@@ -7,7 +7,7 @@ management (detection, downloads, setup) uses OllamaClient directly and is not p
 provider interface.
 """
 
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 import httpx
@@ -26,14 +26,19 @@ from coder_ai.providers.base import (
     ProviderInfo,
     ProviderTimeout,
     ProviderUnavailable,
+    StreamEnd,
+    StreamEvent,
+    StreamInterrupted,
+    TextDelta,
+    Usage,
 )
+from coder_ai.models.report import clean
 from coder_ai.tools.schema import ToolCall, ToolSpec
 
 PROVIDER_ID = "ollama"
 PROVIDER_NAME = "Ollama"
-# Streaming is not implemented in this adapter yet (roadmap 3.3), so it is not reported.
 CAPABILITIES = ProviderCapabilities(chat=True, structured_output=True, native_tool_calling=True,
-                                    streaming=False, model_listing=True, model_identity=True,
+                                    streaming=True, model_listing=True, model_identity=True,
                                     context_window_info=True)
 
 
@@ -99,6 +104,20 @@ def reply_from_message(reply: object) -> ChatReply:
     return ChatReply(text, tuple(calls), problem, message)
 
 
+ERROR_TEXT_LIMIT = 300
+
+
+def _count(value: object) -> int | None:
+    """Return a token count Ollama reported, or None if it is missing or not a count."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def stream_error(event: dict[str, Any]) -> ProviderError:
+    """Return the error for an {"error": ...} stream event, cleaned and shortened for display."""
+    text = clean(str(event.get("error") or "unknown error")).strip()[:ERROR_TEXT_LIMIT]
+    return ProviderError(f"Ollama reported an error: {text}")
+
+
 def _options(options: GenerationOptions) -> dict[str, Any]:
     """Translate neutral generation options into Ollama's options object."""
     result: dict[str, Any] = {}
@@ -155,6 +174,51 @@ class OllamaProvider(ChatProvider):
         except Exception as error:
             raise map_error(error) from error
         return reply_from_message(reply)
+
+    async def _stream_chat(self, messages: list[Message], *, model: str,
+                           options: GenerationOptions,
+                           timeout: float | None) -> AsyncIterator[StreamEvent]:
+        """Stream one /api/chat request as normalized events.
+
+        Only message.content is used: thinking text and tool_calls are ignored and text is never
+        parsed into tool calls. A transport failure after text arrived is StreamInterrupted;
+        cancellation is never caught, so the HTTP response is closed and the task stops.
+        """
+        kwargs: dict[str, Any] = {"model": model}
+        if ollama_options := _options(options):
+            kwargs["options"] = ollama_options
+        if timeout is not None:
+            kwargs["timeout"] = timeout
+        parts: list[str] = []
+        events = self.client.chat_stream(messages, **kwargs)
+        try:
+            async for event in events:
+                if "error" in event:
+                    raise stream_error(event)
+                message = event.get("message")
+                content = message.get("content") if isinstance(message, dict) else None
+                if isinstance(content, str) and content:
+                    parts.append(content)
+                    yield TextDelta(content)
+                if event.get("done") is True:
+                    reason = event.get("done_reason")
+                    usage = Usage(_count(event.get("prompt_eval_count")),
+                                  _count(event.get("eval_count")))
+                    reply = reply_from_message({"role": "assistant", "content": "".join(parts)})
+                    yield StreamEnd(reply, reason if isinstance(reason, str) else None, usage)
+                    return
+        except ProviderError:
+            raise
+        except (httpx.TransportError, OSError) as error:
+            if not parts:
+                raise map_error(error) from error
+            raise StreamInterrupted("The connection to Ollama was lost before the answer was "
+                                    "complete.") from error
+        except Exception as error:
+            raise map_error(error) from error
+        finally:
+            await events.aclose()
+        raise StreamInterrupted("Ollama ended the stream before the answer was complete.")
 
     def ask(self, prompt: str) -> str:
         """Send one prompt with no history and return the answer."""

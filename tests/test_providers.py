@@ -199,7 +199,7 @@ class OllamaAdapterTests(NoNetworkTestCase):
         self.assertFalse(OllamaProvider(OllamaClient(base_url="http://gpu-box:11434")).info.local)
         self.assertEqual(self.provider.capabilities, CAPABILITIES)
         self.assertTrue(CAPABILITIES.native_tool_calling and CAPABILITIES.structured_output)
-        self.assertFalse(CAPABILITIES.streaming)
+        self.assertTrue(CAPABILITIES.streaming)
         self.assertEqual(self.provider.model, "qwen2.5-coder:7b")
 
     def test_successful_generation_and_wire_format(self) -> None:
