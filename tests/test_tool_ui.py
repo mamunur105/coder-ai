@@ -1,11 +1,13 @@
 """Tests for project tools in the Textual UI, using mocked Ollama replies."""
 
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from coder_ai.config.settings import Settings
+from coder_ai.providers.ollama import OllamaProvider
 from coder_ai.tools import CapabilityGate, ParamSpec, PermissionLevel, ToolRuntime, ToolSpec, Workspace
 from coder_ai.tools.builtin import builtin_registry
 from coder_ai.tools.capability import CAP_TEXT_ONLY, CAP_VERIFIED, Capability
@@ -66,8 +68,8 @@ class ToolUITestCase(unittest.IsolatedAsyncioTestCase):
                                        destructive=destructive))
         runtime = ToolRuntime(workspace, gate, registry)
         app = CoderApp(Settings(model=MODEL), tools=runtime)
-        app.ollama = ScriptedClient(replies, MODEL)
-        app.ollama.chat = mock.Mock(return_value="plain chat answer")
+        app.provider = OllamaProvider(ScriptedClient(replies, MODEL))
+        app.provider.client.chat = mock.Mock(return_value="plain chat answer")
         return app
 
     @staticmethod
@@ -102,8 +104,8 @@ class CapabilityNoticeTests(ToolUITestCase):
             await self.send(pilot)
             await app.workers.wait_for_complete()
             await pilot.pause()
-        app.ollama.chat.assert_called_once_with("inspect")
-        self.assertEqual(app.ollama.requests, [])
+        app.provider.client.chat.assert_called_once_with("inspect")
+        self.assertEqual(app.provider.client.requests, [])
 
     async def test_unknown_capability_is_checked(self) -> None:
         """Run the safe check when no verification is recorded."""
@@ -148,7 +150,7 @@ class ToolTurnTests(ToolUITestCase):
             self.assertIn(part, text)
         self.assertLess(text.index("Running list_files"), text.index("Tool result (list_files"))
         self.assertEqual(app.last_answer, "There is one file: main.py")
-        app.ollama.chat.assert_not_called()
+        app.provider.client.chat.assert_not_called()
 
     async def test_plain_text_tool_instruction_is_only_displayed(self) -> None:
         """Never run tools written as text, even with tools enabled."""
@@ -239,15 +241,46 @@ class ApprovalTests(ToolUITestCase):
             await self.wait_for(pilot, lambda: "finished" in self.log_text(app))
         self.assertEqual(self.written, [{"text": "hello"}])
 
+    async def stop_during_approval(self, pilot, app: CoderApp) -> None:
+        """Stop a turn waiting for approval and wait until the turn has ended.
+
+        "Stopped:" is shown while the worker is still cleaning up; the prompt is re-enabled
+        only when the turn ends (app._turn is cleared), so wait for both.
+        """
+        await self.start_protected_turn(pilot, app)
+        app.action_stop_tools()
+        await self.wait_for(pilot, lambda: "Stopped:" in self.log_text(app) and app._turn is None)
+
     async def test_cancel_while_waiting_for_approval(self) -> None:
         """Stopping the turn closes the dialog and runs nothing."""
         app = self.protected_app()
         async with app.run_test() as pilot:
-            await self.start_protected_turn(pilot, app)
-            app.action_stop_tools()
-            await self.wait_for(pilot, lambda: "Stopped:" in self.log_text(app))
+            await self.stop_during_approval(pilot, app)
             self.assertNotIsInstance(app.screen, ApprovalScreen)
             self.assertFalse(app.query_one("#prompt").disabled)
+        self.assertEqual(self.written, [])
+
+    async def test_cancel_with_slow_cleanup(self) -> None:
+        """Regression: the prompt is re-enabled after the turn ends, even if cleanup is slow.
+
+        Slowing the worker's cleanup reproduced a flaky failure deterministically when the test
+        waited only for "Stopped:".
+        """
+        from coder_ai.tools.executor import ToolExecutor
+
+        original = ToolExecutor.close
+
+        def slow_close(executor) -> None:
+            """Delay the cleanup that runs after "Stopped:" is shown."""
+            time.sleep(0.3)
+            original(executor)
+
+        app = self.protected_app()
+        with mock.patch.object(ToolExecutor, "close", slow_close):
+            async with app.run_test() as pilot:
+                await self.stop_during_approval(pilot, app)
+                self.assertNotIsInstance(app.screen, ApprovalScreen)
+                self.assertFalse(app.query_one("#prompt").disabled)
         self.assertEqual(self.written, [])
 
 

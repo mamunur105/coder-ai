@@ -7,6 +7,7 @@ from pathlib import Path
 from coder_ai.config.settings import Settings
 from coder_ai.context.manager import ContextManager
 from coder_ai.context.store import ContextStore
+from coder_ai.providers.ollama import OllamaProvider
 from coder_ai.tools import ToolRuntime, Workspace
 from coder_ai.tools.capability import CAP_TEXT_ONLY, CAP_VERIFIED
 from coder_ai.ui.app import CoderApp
@@ -38,7 +39,7 @@ class ContextUITestCase(unittest.IsolatedAsyncioTestCase):
         """Return an app with context, optional tools and a fake Ollama client."""
         tools = ToolRuntime(Workspace(self.root), gate) if gate is not None else None
         app = CoderApp(Settings(model=MODEL), tools=tools, context=self.context())
-        app.ollama = client or FakeOllama(MODEL, replies=["first answer", "second answer"])
+        app.provider = OllamaProvider(client or FakeOllama(MODEL, replies=["first answer", "second answer"]))
         return app
 
     @staticmethod
@@ -79,7 +80,7 @@ class ContextChatTests(ContextUITestCase):
             await self.send(pilot, "and make it shorter")
             await self.wait_for(pilot, lambda: "second answer" in self.log_text(app))
             status = str(app.query_one("#context-status").render())
-        first, second = app.ollama.requests
+        first, second = app.provider.client.requests
         self.assertEqual(first[0]["role"], "system")
         self.assertIn("Flask (found in pyproject.toml)", first[0]["content"])
         self.assertIn("1| def render_invoice(order):", first[0]["content"])
@@ -105,7 +106,7 @@ class ContextChatTests(ContextUITestCase):
                           self.log_text(again))
             await self.send(pilot, "what was the task?")
             await self.wait_for(pilot, lambda: "resumed answer" in self.log_text(again))
-        request = again.ollama.requests[0]
+        request = again.provider.client.requests[0]
         self.assertEqual(request[1]["content"], "remember the invoice task")
         self.assertIn("Active task (from your first message): remember the invoice task",
                       request[0]["content"])
@@ -150,7 +151,7 @@ class ContextChatTests(ContextUITestCase):
             await pilot.press("enter")
             await self.wait_for(pilot, lambda: "It was not sent" in self.log_text(app))
             self.assertFalse(app.query_one("#prompt").disabled)
-        self.assertEqual(app.ollama.requests, [])
+        self.assertEqual(app.provider.client.requests, [])
         self.assertEqual(app.context.session.turns, [])
 
 
@@ -171,7 +172,7 @@ class CommandTests(ContextUITestCase):
                      "Active task: Build invoices", "Recorded: Use PDF", "1. Pick a font",
                      "No request has been sent yet"):
             self.assertIn(part, text)
-        self.assertEqual(app.ollama.requests, [])
+        self.assertEqual(app.provider.client.requests, [])
         self.assertEqual(app.context.session.decisions, ["Use PDF"])
 
     async def test_new_and_clear(self) -> None:
@@ -210,13 +211,13 @@ class CommandTests(ContextUITestCase):
             await self.ready(pilot)
             await self.send(pilot, "/usr/bin is missing")
             await self.wait_for(pilot, lambda: "first answer" in self.log_text(app))
-        self.assertEqual(app.ollama.requests[0][-1]["content"], "/usr/bin is missing")
+        self.assertEqual(app.provider.client.requests[0][-1]["content"], "/usr/bin is missing")
 
     async def test_refused_folder_keeps_unsaved_memory(self) -> None:
         """In a refused folder, chat still remembers turns for this run and says so."""
         app = CoderApp(Settings(model=MODEL),
                        context=ContextManager.for_folder(Path.home(), self.store))
-        app.ollama = FakeOllama(MODEL, replies=["one", "two"])
+        app.provider = OllamaProvider(FakeOllama(MODEL, replies=["one", "two"]))
         async with app.run_test() as pilot:
             await self.wait_for(pilot, lambda: "Project context is off" in self.log_text(app))
             await self.send(pilot, "first")
@@ -224,7 +225,7 @@ class CommandTests(ContextUITestCase):
             await self.send(pilot, "second")
             await self.wait_for(pilot, lambda: "two" in self.log_text(app))
             status = str(app.query_one("#context-status").render())
-        self.assertEqual(app.ollama.requests[1][1]["content"], "first")
+        self.assertEqual(app.provider.client.requests[1][1]["content"], "first")
         self.assertIn("Project: none (context off)", status)
         self.assertIn("(not saved)", status)
         self.assertFalse(self.store.root.exists())

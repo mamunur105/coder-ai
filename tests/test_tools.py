@@ -26,7 +26,7 @@ from coder_ai.tools import (
     Workspace,
 )
 from coder_ai.tools.builtin import builtin_registry
-from coder_ai.tools.calls import parse_tool_calls
+from coder_ai.providers.ollama import parse_tool_calls, tool_definition
 from coder_ai.tools.capability import CAP_FAILED, CAP_NOT_OBSERVED, CAP_TEXT_ONLY, CAP_VERIFIED
 from coder_ai.tools.safe_git import GitOutput
 from coder_ai.tools.results import (
@@ -199,7 +199,7 @@ class RegistryAndSchemaTests(unittest.TestCase):
 
     def test_ollama_definition_format(self) -> None:
         """Describe tools in Ollama's function format."""
-        definition = self.echo.to_ollama()
+        definition = tool_definition(self.echo)
         self.assertEqual(definition["type"], "function")
         self.assertEqual(definition["function"]["parameters"]["required"], ["text"])
         self.assertEqual(definition["function"]["parameters"]["properties"]["text"]["type"], "string")

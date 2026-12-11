@@ -136,25 +136,18 @@ class ToolSpec:
                 validated[param.name] = param.default
         return validated
 
-    def to_ollama(self) -> dict[str, Any]:
-        """Return the definition in Ollama's /api/chat tools format."""
+    def parameters_schema(self) -> dict[str, Any]:
+        """Return the arguments as a JSON Schema object; providers wrap it in their own format."""
         return {
-            "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": {
-                    "type": "object",
-                    "properties": {param.name: param.to_json_schema() for param in self.params},
-                    "required": [param.name for param in self.params if param.required],
-                },
-            },
+            "type": "object",
+            "properties": {param.name: param.to_json_schema() for param in self.params},
+            "required": [param.name for param in self.params if param.required],
         }
 
 
 @dataclass(frozen=True)
 class ToolCall:
-    """One structured tool call taken from Ollama's tool_calls field."""
+    """One structured tool call taken from a provider's structured tool-call field."""
 
     name: str
     arguments: Any

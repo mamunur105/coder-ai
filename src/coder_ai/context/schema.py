@@ -139,7 +139,7 @@ class Excerpt:
 
 @dataclass
 class BuiltContext:
-    """The messages sent to Ollama and an honest account of what fit."""
+    """The messages sent to the model and an honest account of what fit."""
 
     messages: list[dict[str, Any]]
     system_text: str

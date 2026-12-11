@@ -84,14 +84,14 @@ class CoderAppTests(unittest.IsolatedAsyncioTestCase):
     async def test_app_uses_default_settings(self) -> None:
         """Default to the local Qwen Coder model when no settings are given."""
         app = CoderApp()
-        self.assertEqual(app.ollama.model, "qwen2.5-coder:7b")
-        self.assertEqual(app.ollama.base_url, "http://localhost:11434")
+        self.assertEqual(app.provider.model, "qwen2.5-coder:7b")
+        self.assertEqual(app.provider.info.endpoint, "http://localhost:11434")
 
     async def test_app_uses_configured_settings(self) -> None:
         """Pass a custom Ollama host and model through to the client."""
         app = CoderApp(Settings(ollama_host="http://gpu-box:11434", model="llama3:8b"))
-        self.assertEqual(app.ollama.model, "llama3:8b")
-        self.assertEqual(app.ollama.base_url, "http://gpu-box:11434")
+        self.assertEqual(app.provider.model, "llama3:8b")
+        self.assertEqual(app.provider.info.endpoint, "http://gpu-box:11434")
 
     async def test_help_text_shows_ctrl_q_exit(self) -> None:
         """Advertise Ctrl+Q, the key Textual uses to quit."""
@@ -102,14 +102,14 @@ class CoderAppTests(unittest.IsolatedAsyncioTestCase):
     async def test_prompt_round_trip_records_answer(self) -> None:
         """Submit a prompt and record the mocked model answer."""
         app = CoderApp()
-        app.ollama.chat = mock.Mock(return_value="def hello(): pass")
+        app.provider.client.chat = mock.Mock(return_value="def hello(): pass")
         async with app.run_test() as pilot:
             await pilot.click("#prompt")
             await pilot.press(*"hi", "enter")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
-        app.ollama.chat.assert_called_once_with("hi")
+        app.provider.client.chat.assert_called_once_with("hi")
         self.assertEqual(app.last_answer, "def hello(): pass")
         self.assertEqual(
             app.conversation_history,
@@ -210,7 +210,7 @@ class StatusIndicatorTests(unittest.IsolatedAsyncioTestCase):
     async def test_status_after_success_and_failure(self) -> None:
         """Show 'connected' only after a reply, and an error after a failure."""
         app = CoderApp(Settings(model="llama3:8b"))
-        app.ollama.chat = mock.Mock(side_effect=["ok", OSError("refused")])
+        app.provider.client.chat = mock.Mock(side_effect=["ok", OSError("refused")])
         async with app.run_test() as pilot:
             await pilot.click("#prompt")
             await pilot.press(*"one", "enter")
@@ -232,7 +232,7 @@ class StatusIndicatorTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_model_is_reported_and_not_sent(self) -> None:
         """Show 'Not configured' and never call Ollama without a model."""
         app = CoderApp(Settings(model=""))
-        app.ollama.chat = mock.Mock()
+        app.provider.client.chat = mock.Mock()
         async with app.run_test() as pilot:
             await pilot.click("#prompt")
             await pilot.press(*"hi", "enter")
@@ -242,7 +242,7 @@ class StatusIndicatorTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("Local AI: Not configured", status)
         self.assertIn("No local model configured.", text)
-        app.ollama.chat.assert_not_called()
+        app.provider.client.chat.assert_not_called()
         self.assertEqual(app.conversation_history, [])
 
     async def test_status_is_fully_visible_at_narrow_and_wide_widths(self) -> None:

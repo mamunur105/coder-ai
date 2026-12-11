@@ -33,7 +33,7 @@ Legend: **Implemented** = in code with tests · **Partial** = foundation exists,
 | Tool framework: strict schemas, registry, central executor, turn limits | Implemented | `tools/schema.py`, `tools/executor.py` |
 | Read-only project tools | Implemented | `tools/builtin/` |
 | Workspace boundary (read) | Implemented | `tools/workspace.py` |
-| Tool-calling capability gate (per model build) | Implemented | `tools/capability.py`, keyed by Ollama digest |
+| Tool-calling capability gate (per model build) | Implemented | `tools/capability.py`. Build identity comes from the provider (`model_build`; the Ollama digest today); saved records are still keyed by digest + Ollama version (generalization: 3.4) |
 | Approval dialog (reject by default) | Implemented, **unused** | `ui/approval.py`. No tool needs approval yet |
 | Permission levels for write / command / external | Partial | Defined in `tools/permissions.py`, fixed in code, no tool uses them |
 | Project context, retrieval, budget, conversation memory, redaction | Implemented | `context/` |
@@ -41,8 +41,8 @@ Legend: **Implemented** = in code with tests · **Partial** = foundation exists,
 | Retries | Partial | One corrective planner retry; per-turn tool limits. No cross-provider retry |
 | External supervisor | Partial (placeholder) | Status line shows "Not configured" |
 | Logging | Partial | Log folder is created; nothing is written |
-| Provider-neutral interface | Planned (3.1) | |
-| Provider configuration, credentials | Planned (3.2) | Storage approach: pending decision D-002 |
+| Provider-neutral interface | Implemented (3.1) | `providers/`: `ChatProvider` contract, capabilities, normalized errors; Ollama adapter; provider selection. See [Provider-neutral interface](#provider-neutral-interface) |
+| Provider configuration, credentials | Implemented (3.2); automated verification complete (fake credential store); real OS store verification pending | `providers/registry.py` (provider descriptions, selection), `providers/credentials.py` (OS credential store only, D-002), `config/editor.py` (`coder provider use`), secrets rejected in the config file. See [Provider configuration and credentials](#provider-configuration-and-credentials) |
 | Streaming | Planned (3.3) | |
 | Model registry, model selector in UI | Planned (3.4) | |
 | Audit journal | Planned (3.5) | |
@@ -71,6 +71,111 @@ Legend: **Implemented** = in code with tests · **Partial** = foundation exists,
 | `agent/` | Plan schema, validator, dependency graph, approval, replanning | Execution fields on tasks (attempts, assignee, changeset, verification) |
 | Approval UI | Reject by default, typed confirmation for destructive actions | Driven by the policy engine; diff previews |
 | `hardware/`, `compatibility/`, `models/` | As is | Become the local-provider part of the model registry |
+
+## Provider-neutral interface
+
+Implemented in Phase 3.1 ([ADR-001](ARCHITECTURE_DECISIONS.md#adr-001-provider-independence-through-adapters)). Behaviour-neutral: requests sent to Ollama are the same as before.
+
+**Contract (`providers/base.py`, `ChatProvider`).** Application code (UI, `coder plan`, planner, context window, tool session, tool-call test and capability gate) uses only this interface:
+
+| Member | Responsibility |
+|---|---|
+| `info` | Identity: id, name, endpoint, and whether it runs on this machine. Never contacts the provider |
+| `capabilities` | What the provider's API supports (`ProviderCapabilities`): chat, structured output, native tool calling, streaming, model listing, model identity, context-window information |
+| `model` | The configured model |
+| `chat(messages, tools=, output_schema=, options=, unload_after=, timeout=)` | One non-streaming request. Returns a `ChatReply` (text, structured tool calls, any tool-call format problem, and the assistant message for the history). Tools or a schema the provider does not support raise `UnsupportedCapability` before anything is sent |
+| `ask(prompt)` | One prompt without history |
+| `tool_definitions`, `list_models`, `model_build`, `runtime_context`, `max_context` | Optional. The defaults report "unsupported" or "unknown"; they never pretend a capability exists |
+
+**Normalized errors.** Every failure is a `ProviderError`: `ProviderUnavailable`, `ProviderTimeout`, `ModelNotFound`, `InvalidResponse`, `UnsupportedCapability`, or the base class for other request failures. Messages keep the original text and never contain credentials. Unrelated programming errors are not converted, so they still surface.
+
+**Three separate layers of capability:**
+1. **Provider capabilities:** reported by the adapter (`ProviderCapabilities`).
+2. **Model capabilities:** verified by test for the exact model build (`tools/validation.py`, `tools/capability.py`, ADR-004). A provider with native tool calling does not make every model able to use it. States: `verified` (native structured calls), `text_only` (the model writes calls as text), `not_observed`, `failed`, and `unsupported` (the provider has no native tool calling, so nothing is tested or saved).
+3. **Application policy:** decided by CODER AI, never by a provider. Tools run only for `verified` models through the central executor (ADR-003). Text is never parsed into tool calls. There is no automatic fallback to another provider (ADR-014).
+
+**Ollama adapter (`providers/ollama.py`).** Owns everything Ollama-specific about model communication:
+- the `/api/chat` wire format: tool definitions, `tool_calls` parsing, `format` for structured output, `options` (`temperature`, `num_predict`), `keep_alive`;
+- context lengths from `/api/ps` and `/api/show`, and model digests from `/api/tags`;
+- the mapping of HTTP errors to provider errors.
+
+It wraps the low-level `core/ollama_client.py`. Streaming is not implemented, so it is reported as unsupported (3.3).
+
+**Deliberately outside the interface:**
+- Local model management stays Ollama-specific: detection, inventory, compatibility, consented downloads, setup, `coder doctor` and `coder tools test` (`models/`, `setup/`, `compatibility/`, `hardware/`).
+- It uses `OllamaClient` directly and becomes the local-provider part of the model registry (3.4).
+
+**Selection (`providers/registry.py`).**
+- `create_provider(settings)` builds the configured provider without any network access.
+- The optional top-level `provider` setting (or `CODER_AI_PROVIDER`) defaults to `ollama`, which is the only provider available.
+- Unknown names are configuration errors. Configuration files without the setting keep working.
+- A provider that needs an API key gets it from the credential store when it is created; if none is stored, creation fails with `MissingCredential`. See [Provider configuration and credentials](#provider-configuration-and-credentials).
+
+**Adding a provider later:**
+1. Implement `ChatProvider` in a new adapter module.
+2. Report its capabilities honestly.
+3. Map its errors.
+4. Add a `ProviderSpec` to the registry, with `requires_api_key` set if it needs a key.
+
+No application module needs to change. Cloud providers additionally need explicit configuration, permission and the egress gate (ADR-002, ADR-015, 6.0), and a shared conformance test suite (6.0). Today there are contract tests (`tests/test_providers.py`) but no reusable conformance suite.
+
+**Transitional detail.**
+- `providers.as_provider()` wraps an object with Ollama's client interface (`chat_once`) in the Ollama adapter.
+- This keeps existing call sites and test doubles working.
+- Application code still only calls `ChatProvider` methods.
+
+**Known remaining couplings:**
+- The chat system prompt says the assistant runs "through Ollama".
+- The assumed default context window (4096) is Ollama's default.
+- Saved tool-test records are keyed by Ollama digest and version.
+- User-facing setup hints name `ollama.model`.
+
+## Provider configuration and credentials
+
+Implemented in Phase 3.2 (2026-12-11), following [D-002](ARCHITECTURE_DECISIONS.md#d-002-credential-storage) as decided for this phase.
+
+**Provider descriptions (`providers/registry.py`).**
+- Each provider has a `ProviderSpec`: id, display name, local or cloud, whether it needs an API key, and a factory. Specs hold no credentials.
+- Ollama: local, no API key, the default. It is the only registered provider.
+
+**Selection.**
+- Order: default `ollama`, then the config file's top-level `provider`, then `CODER_AI_PROVIDER`.
+- `coder provider use NAME` writes the setting through `config/editor.py`: validated, round-tripped and written atomically, with other lines kept.
+- Unknown names are configuration errors. Old config files without `provider` select Ollama.
+- The provider changes only through these explicit user actions. There is no automatic switching or fallback (ADR-014).
+
+**Credential store (`providers/credentials.py`).**
+- `CredentialStore` saves, reads, replaces and deletes a provider's API key. It uses service `coder-ai`, account `<provider>:api-key`, and only providers whose spec needs a key, so CODER AI never reads another application's entries (ADR-013).
+- Backends:
+  - Access goes through the optional `keyring` package (`coder-ai[credentials]`).
+  - Only an allow-list of OS backends is used: macOS Keychain, Windows Credential Manager, Linux Secret Service (or its libsecret variant).
+  - keyring's own backend selection and configuration files are bypassed, so plain-text, encrypted-file, chained or null backends are never used.
+  - If no allowed backend is viable, or keyring is not installed, `CredentialStoreUnavailable` explains what to install or unlock. There is no fallback.
+- Errors:
+  - Store failures are `CredentialStoreError` subclasses (`CredentialStoreUnavailable`, `CredentialStoreLocked`), which are `ProviderConfigurationError`s, so they fit the normalized provider errors.
+  - Backend messages are dropped, and the original exception is not kept as the cause or context of the new error. Only the store name and the exception type are reported, so a key cannot leak through an error.
+- `Secret` wraps a key value:
+  - `repr`, `str` and formatting are redacted;
+  - pickling and JSON serialization fail;
+  - it is immutable, comparison is constant-time, and `reveal()` is the only way to the value.
+- After saving, the key is read back and compared; a mismatch is an error.
+
+**Configuration hygiene.** `config/settings.py` rejects any config key named like a credential (`api_key`, `token`, `secret`, `password`, `credentials`, `access_key`, `private_key`, `bearer`, in any table). It names the key, never the value. `Settings` holds no credential fields.
+
+**User interface.**
+- `coder provider [list | use NAME | key set NAME [--stdin] | key remove NAME [--yes] | key status]`.
+- Key input:
+  - Interactive input uses `getpass` (hidden).
+  - Without a terminal, a key is accepted only with `--stdin`.
+  - Keys are checked (no spaces or control characters, at most 4096 characters) and never printed.
+- The TUI's `/provider` shows the active provider and never reads a key. `coder` (TUI) and `coder plan` stop with exit code 2 if the active provider's key is missing.
+
+**Limitations:**
+- No implemented provider uses a key yet; key-using providers are exercised only by test doubles.
+- Real credential stores were not exercised by the automated tests, which use an in-memory fake. On macOS, only backend availability was checked against the real system. A real Keychain round-trip needs the project owner's authorization. Windows Credential Manager and Linux Secret Service have not been tested on real systems.
+- Keys are not read from environment variables: the environment-variable part of D-002 Option A was not approved.
+- A key revealed to a provider is an ordinary Python string in memory while it is used.
+- Per-request consent for sending data to a cloud provider is not part of 3.2 (ADR-015, 6.0).
 
 ## Target system architecture (planned)
 
@@ -214,9 +319,9 @@ Execution is sequential first. Parallel work is optional and only for tasks with
 
 | ID | Finding (verified 2026-11-29) | Consequence | Addressed in |
 |---|---|---|---|
-| R-01 | `OllamaClient` is imported directly by about 15 modules (CLI, UI, tools, setup, models) | New providers would touch many unrelated files | 3.1 |
-| R-02 | Ollama's tool wire format is in core code (`ToolSpec.to_ollama`, `ToolRegistry.ollama_definitions`, `tools/calls.py`) | Tool calling is tied to one provider | 3.1 |
-| R-03 | The context window comes from Ollama `/api/ps` / `/api/show`; structured output uses Ollama's `format`; capability identity uses the Ollama digest; errors are Ollama-specific | Needs provider-neutral contracts for context limits, structured output, capability identity and normalized errors | 3.1, 3.4 |
+| R-01 | `OllamaClient` is imported directly by about 15 modules (CLI, UI, tools, setup, models). **Addressed in 3.1 (2026-12-11):** UI, CLI planning, planner, context and tools use the provider interface; only the Ollama adapter and local model management (`models/`, `setup/`, `coder tools test`) use `OllamaClient` | New providers would touch many unrelated files | 3.1 |
+| R-02 | Ollama's tool wire format was in core code (`ToolSpec.to_ollama`, `ToolRegistry.ollama_definitions`, `tools/calls.py`). **Addressed in 3.1 (2026-12-11):** tools are neutral (`ToolSpec.parameters_schema`, `ToolRegistry.specs`); the Ollama format and `tool_calls` parsing are in `providers/ollama.py` | Tool calling is tied to one provider | 3.1 |
+| R-03 | The context window comes from Ollama `/api/ps` / `/api/show`; structured output uses Ollama's `format`; capability identity uses the Ollama digest; errors are Ollama-specific. **Partly addressed in 3.1 (2026-12-11):** context lengths, structured output, model identity and normalized errors are part of the provider interface. Remaining: saved capability records are keyed by Ollama digest and version, and the assumed default window is Ollama's | Needs provider-neutral contracts for context limits, structured output, capability identity and normalized errors | 3.1, 3.4 |
 | R-04 | The default model `qwen2.5-coder:7b` tested `text_only` with Ollama 0.40.18, so project tools are disabled on the default setup | Native tool calling cannot be assumed for local workers | D-001, 5.1 |
 | R-05 | `get_git_status` runs `git status` with the full process environment and without neutralizing repository-local configuration. It is also called by the automatic project-context scan (`context/project.py`), so it runs when CODER AI starts in a repository, whether or not the model may use tools. Verified on 2026-12-01 in isolated temporary repositories: `core.fsmonitor`, Git filter drivers, a submodule's own configuration, included configuration files and inherited `GIT_CONFIG_*` variables can make git run external programs | **Security (High):** starting CODER AI inside an untrusted repository could run a command chosen by that repository. **Addressed in Phase 3.0, task 1 (2026-12-02):** Git now runs only through `tools/safe_git.py`. Regression tests in `tests/test_git_security.py` show that plain git runs each marker and CODER AI does not | 3.0 |
 | R-06 | Project excerpts, overview and memory are placed inside the system message (`context/builder.py`, `tools/session.py`) | Prompt injection from project files | 4.2 |

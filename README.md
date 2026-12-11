@@ -46,6 +46,7 @@ These version-controlled documents are the source of truth for the project. Read
 - Context budget: requests are fitted to the model's real context window, and the UI says what did not fit
 - Planning: the local model turns a development request into a reviewable plan of small tasks with dependencies, acceptance criteria and verification steps; CODER AI validates it, keeps it a draft until you approve it, and tracks the task states you set (`coder plan`, `/plan`). Planning never edits files or runs anything
 - Configurable Ollama host and model, stored outside the repository
+- Provider selection (`coder provider`, `/provider`); Ollama is the default and currently the only provider. Provider API keys can be kept only in the operating system's credential store, never in the config file (`coder provider key`)
 
 ### Planned
 
@@ -83,6 +84,8 @@ pip install -e ".[dev]"
 ```
 
 This installs the `coder` and `coder-ai` commands into the virtual environment.
+
+Ollama needs no API key. Storing provider API keys needs the optional `credentials` extra (the `keyring` package): `pip install -e ".[dev,credentials]"`. See [Providers and API keys](#providers-and-api-keys).
 
 ## Usage
 
@@ -167,6 +170,8 @@ CODER AI never downloads models by itself.
 | Windows | `%LOCALAPPDATA%\coder-ai\config.toml` | `%LOCALAPPDATA%\coder-ai\Logs\` |
 
 ```toml
+# provider = "ollama"
+
 [ollama]
 # host = "http://localhost:11434"
 # model = "qwen2.5-coder:7b"
@@ -174,12 +179,44 @@ CODER AI never downloads models by itself.
 
 Settings are applied in this order, later ones winning:
 
-1. Built-in defaults (`http://localhost:11434`, `qwen2.5-coder:7b`)
+1. Built-in defaults (provider `ollama`, `http://localhost:11434`, `qwen2.5-coder:7b`)
 2. The `OLLAMA_HOST` environment variable
 3. The config file
-4. The `CODER_AI_OLLAMA_HOST` and `CODER_AI_MODEL` environment variables
+4. The `CODER_AI_PROVIDER`, `CODER_AI_OLLAMA_HOST` and `CODER_AI_MODEL` environment variables
 
-Hosts can be written as `host`, `host:port` or a full URL. `coder setup` never overwrites an existing config file. Do not store API keys or other secrets in the config file.
+`provider` selects the AI provider. Ollama (local) is the default and currently the only provider; an unknown name is reported as a configuration error. Existing config files without a `provider` line keep working unchanged. Choosing the provider never contacts it, downloads anything or switches to another provider (see [Architecture: provider-neutral interface](docs/ARCHITECTURE.md#provider-neutral-interface)).
+
+Hosts can be written as `host`, `host:port` or a full URL. `coder setup` never overwrites an existing config file. API keys, tokens and passwords are not allowed in the config file: a key named like `api_key`, `token`, `secret`, `password` or `credentials` (in any table) stops CODER AI with a configuration error that names the key, never its value.
+
+### Providers and API keys
+
+```
+coder provider                      # list providers and show the active one (same as `coder provider list`)
+coder provider use NAME             # make NAME the active provider (writes `provider` to the config file)
+coder provider key set NAME         # save or replace NAME's API key (hidden input)
+coder provider key set NAME --stdin # read the key from standard input, for scripts
+coder provider key remove NAME      # delete NAME's stored key (asks first; --yes skips)
+coder provider key status           # check whether secure credential storage is available
+```
+
+In the terminal UI, `/provider` shows the active provider; changes are made with `coder provider` and take effect the next time CODER AI starts.
+
+- **Ollama** is the default and needs no API key. The key commands refuse it and never touch the credential store for it. No cloud provider is implemented yet (roadmap phase 6), so today no provider uses a stored key.
+- **Choosing a provider** only happens when you run `coder provider use`, edit `provider` in the config file, or set `CODER_AI_PROVIDER` (which overrides the file for that environment). CODER AI never switches provider by itself and never falls back to a paid API. If the active provider needs a key and none is stored, `coder` and `coder plan` stop with an error that says how to add one.
+- **Where keys are kept:** only in the operating system's credential store, under the service name `coder-ai` and the account `<provider>:api-key`:
+
+  | Platform | Credential store | Requirement |
+  |---|---|---|
+  | macOS | Keychain (login keychain) | None beyond the `credentials` extra |
+  | Windows | Windows Credential Manager | None beyond the `credentials` extra |
+  | Linux | Secret Service (for example GNOME Keyring, or KeePassXC with Secret Service enabled) | A running, unlocked Secret Service provider and a D-Bus session. Headless servers and containers usually have none |
+
+- **If no secure store is available** (extra not installed, no Secret Service, locked keychain, access denied), the command fails with an explanation. CODER AI never stores a key in plain text instead, and it ignores keyring's own backend configuration, so file-based or plain-text keyring backends are never used even if installed.
+- **Keys are never shown:** interactive input is hidden; without a terminal a key is read only with `--stdin`. Keys are never printed, logged, written to the config file, included in error messages or shown by `coder doctor`. Status output only says whether a key is stored.
+- **Limitations:**
+  - Anyone who can use your unlocked OS account can usually read its credential store; CODER AI cannot protect a key from them.
+  - API keys are not read from environment variables.
+  - Real credential-store use has been verified only for availability on macOS; see [Platform support](#platform-support).
 
 An optional `[context]` table limits how much context CODER AI sends (see [Context window and budget](#context-window-and-budget)):
 
@@ -607,8 +644,14 @@ constraints.txt                    Exact dependency versions the test suite was 
 src/coder_ai/
 ├── cli.py                         coder / coder-ai command-line entry point
 ├── ui/app.py                      Textual terminal application (CoderApp)
-├── core/ollama_client.py          Client for the Ollama HTTP API
-├── config/settings.py             Settings, config file and platform directories
+├── providers/                     Provider-neutral interface (Ollama is the first adapter)
+│   ├── base.py                    ChatProvider contract, capabilities, normalized errors
+│   ├── ollama.py                  Ollama adapter: wire formats, tool calls, error mapping
+│   ├── registry.py                Provider descriptions and selection from settings (no network access)
+│   └── credentials.py             Provider API keys in the OS credential store only
+├── core/ollama_client.py          Low-level client for the Ollama HTTP API
+├── config/settings.py             Settings, config file (secrets rejected) and platform directories
+├── config/editor.py               Validated, atomic config file changes (model, provider)
 ├── hardware/                      Read-only hardware detection
 │   ├── detector.py                Builds the profile; storage and runtime info
 │   ├── models.py                  Typed profile data structures
@@ -644,7 +687,7 @@ src/coder_ai/
 │   ├── schema.py, registry.py     Tool definitions, validation and registration
 │   ├── executor.py                Central execution, approvals and limits
 │   ├── permissions.py             Permission levels and approval requests
-│   ├── session.py, calls.py       Ollama tool-call loop (structured calls only)
+│   ├── session.py                 Tool-call loop through the provider (structured calls only)
 │   ├── capability.py              Capability gate
 │   ├── validation.py              Structured tool-call test (protocol 2)
 │   ├── validation_store.py        Saved results per model build
@@ -675,6 +718,8 @@ tests/                             unittest/pytest test suite
 | macOS (Intel) | Expected to work; not yet tested |
 | Linux | Expected to work; not yet tested. Clipboard needs `wl-copy`, `xclip` or `xsel`, or falls back to the terminal |
 | Windows | Expected to work; not yet tested. Clipboard uses `clip` |
+
+Secure credential storage (`coder provider key`): the code paths are covered by automated tests that replace the OS store with an in-memory fake. On macOS (Apple Silicon) `coder provider key status` was run against the real system and found the Keychain available; saving, reading and deleting a real Keychain entry has not been tested, because no implemented provider uses a key yet. Windows Credential Manager and Linux Secret Service have not been tested on real systems.
 
 ## Known limitations
 

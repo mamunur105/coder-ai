@@ -1,13 +1,11 @@
-"""One assistant turn with structured Ollama tool calling."""
+"""One assistant turn with structured tool calling through the configured provider."""
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-import httpx
-
-from coder_ai.core.ollama_client import OllamaClient
-from coder_ai.tools.calls import parse_tool_calls
+from coder_ai.providers.base import ChatProvider, ProviderError
+from coder_ai.providers.registry import as_provider
 from coder_ai.tools.executor import ToolExecutor, TurnLimits, TurnState
 from coder_ai.tools.registry import ToolRegistry
 from coder_ai.tools.results import ToolResult
@@ -54,10 +52,10 @@ EventCallback = Callable[[ToolEvent], None]
 class ToolSession:
     """Drive one model through structured tool calls, within limits."""
 
-    def __init__(self, client: OllamaClient, model: str, registry: ToolRegistry,
+    def __init__(self, provider: ChatProvider, model: str, registry: ToolRegistry,
                  executor: ToolExecutor, limits: TurnLimits | None = None) -> None:
-        """Store the Ollama client, model and tool executor."""
-        self.client = client
+        """Store the provider, model and tool executor."""
+        self.provider = as_provider(provider)
         self.model = model
         self.registry = registry
         self.executor = executor
@@ -77,23 +75,22 @@ class ToolSession:
                                           *(history or []),
                                           {"role": "user", "content": prompt}]
         outcome = TurnOutcome(messages=messages)
-        tools = self.registry.ollama_definitions()
+        tools = self.registry.specs()
 
         for _ in range(self.limits.max_tool_calls + 1):
             if state.cancel.is_set():
                 return self._stop(outcome, "Cancelled by the user.", on_event)
             try:
-                reply = self.client.chat_once(messages, tools=tools, model=self.model)
-            except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
-                outcome.error = f"Ollama request failed: {error}"
+                reply = self.provider.chat(messages, tools=tools, model=self.model)
+            except ProviderError as error:
+                outcome.error = f"{self.provider.info.name} request failed: {error}"
                 on_event(ToolEvent(EVENT_ERROR, outcome.error))
                 return outcome
 
-            content = reply.get("content")
-            text = content.strip() if isinstance(content, str) else ""
+            text = reply.content.strip()
             if text:
                 on_event(ToolEvent(EVENT_TEXT, text))
-            calls, problem = parse_tool_calls(reply)
+            calls, problem = list(reply.tool_calls), reply.tool_call_problem
             if problem:
                 outcome.error = problem
                 on_event(ToolEvent(EVENT_ERROR, problem))
@@ -102,8 +99,7 @@ class ToolSession:
                 outcome.final_text = text or None
                 return outcome
 
-            messages.append({"role": "assistant", "content": text,
-                             "tool_calls": reply.get("tool_calls")})
+            messages.append(reply.message)
             for call in calls:
                 on_event(ToolEvent(EVENT_REQUESTED, f"Model requested {call.name}",
                                    tool=call.name if isinstance(call.name, str) else None,

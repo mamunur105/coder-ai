@@ -5,7 +5,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from coder_ai.config.settings import ConfigError, config_path
+from coder_ai.config.settings import ConfigError, config_path, reject_secret_keys
+from coder_ai.providers.registry import as_provider
 
 # Ollama has used 2048 and later 4096 as its default runtime context; 4096 is
 # assumed only when Ollama does not report the real value.
@@ -66,6 +67,7 @@ def read_context_settings(path: Path | None = None) -> ContextSettings:
         raise ConfigError(f"Invalid TOML in {path}: {error}") from error
     except OSError as error:
         raise ConfigError(f"Cannot read {path}: {error}") from error
+    reject_secret_keys(data, path)
     section = data.get("context", {})
     if not isinstance(section, dict):
         raise ConfigError(f"{path}: [context] must be a table.")
@@ -99,53 +101,35 @@ class ContextWindow:
                 "runtime_tokens": self.runtime_tokens, "model_max_tokens": self.model_max_tokens}
 
 
-def runtime_context(client: Any, model: str) -> int | None:
-    """Return the context length Ollama reports for the loaded model, if it does."""
-    try:
-        data = client.ps()
-    except Exception:  # Unknown is a valid answer; never fail a request over this.
-        return None
-    for item in data.get("models", []) if isinstance(data, dict) else []:
-        if isinstance(item, dict) and model in (item.get("name"), item.get("model")):
-            value = item.get("context_length")
-            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-                return value
-    return None
+def runtime_context(provider: Any, model: str) -> int | None:
+    """Return the context length the provider reports for the loaded model, if it does."""
+    return as_provider(provider).runtime_context(model)
 
 
-def model_max_context(client: Any, model: str) -> int | None:
-    """Return the model's trained maximum context from /api/show, if reported."""
-    try:
-        info = client.show(model).get("model_info")
-    except Exception:  # Optional metadata only.
-        return None
-    if not isinstance(info, dict):
-        return None
-    for key, value in info.items():
-        if str(key).endswith(".context_length") and isinstance(value, int) and value > 0:
-            return value
-    return None
+def model_max_context(provider: Any, model: str) -> int | None:
+    """Return the model's maximum context as the provider reports it, if it does."""
+    return as_provider(provider).max_context(model)
 
 
 def resolve_window(runtime: int | None, model_max: int | None,
-                   settings: ContextSettings) -> ContextWindow:
-    """Choose the usable window; never larger than what Ollama is known to use."""
+                   settings: ContextSettings, provider: str = "the provider") -> ContextWindow:
+    """Choose the usable window; never larger than what the provider is known to use."""
     configured = settings.max_tokens
     if runtime:
         tokens = min(runtime, configured) if configured else runtime
-        detail = f"Ollama reports a runtime context of {runtime:,} tokens for the loaded model"
+        detail = f"{provider} reports a runtime context of {runtime:,} tokens for the loaded model"
         if configured and configured < runtime:
             detail += f"; your context.max_tokens limits it to {configured:,}"
         return ContextWindow(tokens, WINDOW_RUNTIME, detail + ".", runtime, model_max)
     if configured:
         tokens = min(configured, model_max) if model_max else configured
         return ContextWindow(tokens, WINDOW_CONFIGURED,
-                             f"Using context.max_tokens ({tokens:,}). Ollama has not reported the "
-                             "runtime context, so this is not verified; if it is larger than "
-                             "Ollama's setting, Ollama may cut the start of the prompt.",
+                             f"Using context.max_tokens ({tokens:,}). {provider} has not reported "
+                             "the runtime context, so this is not verified; if it is larger than "
+                             f"{provider}'s setting, {provider} may cut the start of the prompt.",
                              None, model_max)
     tokens = min(ASSUMED_WINDOW_TOKENS, model_max) if model_max else ASSUMED_WINDOW_TOKENS
     return ContextWindow(tokens, WINDOW_ASSUMED,
-                         f"Ollama has not reported the runtime context (the model may not be "
+                         f"{provider} has not reported the runtime context (the model may not be "
                          f"loaded yet), so a conservative {tokens:,} tokens is assumed.",
                          None, model_max)

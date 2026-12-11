@@ -1,0 +1,218 @@
+"""The Ollama adapter: CODER AI's first provider, a local model runtime.
+
+Everything specific to Ollama's /api/chat lives here: the tool-definition and tool-call wire
+formats, structured output through `format`, keep_alive, context lengths from /api/ps and
+/api/show, model digests from /api/tags, and the mapping of HTTP errors. Local model
+management (detection, downloads, setup) uses OllamaClient directly and is not part of the
+provider interface.
+"""
+
+from collections.abc import Sequence
+from typing import Any
+
+import httpx
+
+from coder_ai.core.ollama_client import DEFAULT_BASE_URL, DEFAULT_MODEL, OllamaClient
+from coder_ai.providers.base import (
+    ChatProvider,
+    ChatReply,
+    GenerationOptions,
+    InvalidResponse,
+    Message,
+    ModelEntry,
+    ModelNotFound,
+    ProviderCapabilities,
+    ProviderError,
+    ProviderInfo,
+    ProviderTimeout,
+    ProviderUnavailable,
+)
+from coder_ai.tools.schema import ToolCall, ToolSpec
+
+PROVIDER_ID = "ollama"
+PROVIDER_NAME = "Ollama"
+# Streaming is not implemented in this adapter yet (roadmap 3.3), so it is not reported.
+CAPABILITIES = ProviderCapabilities(chat=True, structured_output=True, native_tool_calling=True,
+                                    streaming=False, model_listing=True, model_identity=True,
+                                    context_window_info=True)
+
+
+def map_error(error: Exception) -> Exception:
+    """Return the normalized ProviderError for an Ollama request failure.
+
+    Exceptions that are not request failures are returned unchanged, so callers re-raise them.
+    """
+    if isinstance(error, ProviderError):
+        return error
+    if isinstance(error, httpx.HTTPStatusError) and error.response.status_code == 404:
+        mapped: ProviderError = ModelNotFound(str(error))
+    elif isinstance(error, httpx.ConnectError):
+        mapped = ProviderUnavailable(str(error))
+    elif isinstance(error, httpx.TimeoutException):
+        mapped = ProviderTimeout(str(error))
+    elif isinstance(error, (httpx.HTTPError, OSError)):
+        mapped = ProviderError(str(error))
+    elif isinstance(error, (ValueError, KeyError, TypeError)):
+        mapped = InvalidResponse(str(error))
+    else:
+        return error
+    mapped.__cause__ = error
+    return mapped
+
+
+def tool_definition(spec: ToolSpec) -> dict[str, Any]:
+    """Return one tool in Ollama's /api/chat tools format."""
+    return {"type": "function",
+            "function": {"name": spec.name, "description": spec.description,
+                         "parameters": spec.parameters_schema()}}
+
+
+def parse_tool_calls(message: dict[str, Any]) -> tuple[list[ToolCall], str | None]:
+    """Return calls from message['tool_calls'] only, plus any format problem.
+
+    The assistant's text content is deliberately ignored: JSON, code blocks or instructions
+    written as text are never treated as tool calls.
+    """
+    raw = message.get("tool_calls")
+    if raw is None or raw == []:
+        return [], None
+    if not isinstance(raw, list):
+        return [], "The reply's tool_calls field was not a list; no tools were run."
+    calls = []
+    for index, item in enumerate(raw):
+        function = item.get("function") if isinstance(item, dict) else None
+        if not isinstance(function, dict):
+            calls.append(ToolCall(None, None, index))  # type: ignore[arg-type]
+            continue
+        calls.append(ToolCall(function.get("name"), function.get("arguments"), index))
+    return calls, None
+
+
+def reply_from_message(reply: object) -> ChatReply:
+    """Normalize one /api/chat reply message; raises InvalidResponse if it is not an object."""
+    if not isinstance(reply, dict):
+        raise InvalidResponse("Malformed /api/chat response: the message is not an object")
+    content = reply.get("content")
+    text = content if isinstance(content, str) else ""
+    calls, problem = parse_tool_calls(reply)
+    message = {"role": "assistant", "content": text.strip(), "tool_calls": reply.get("tool_calls")}
+    return ChatReply(text, tuple(calls), problem, message)
+
+
+def _options(options: GenerationOptions) -> dict[str, Any]:
+    """Translate neutral generation options into Ollama's options object."""
+    result: dict[str, Any] = {}
+    if options.temperature is not None:
+        result["temperature"] = options.temperature
+    if options.max_output_tokens is not None:
+        result["num_predict"] = options.max_output_tokens
+    return result
+
+
+class OllamaProvider(ChatProvider):
+    """Talk to models through an Ollama server's HTTP API."""
+
+    def __init__(self, client: Any = None, *, model: str = DEFAULT_MODEL,
+                 base_url: str = DEFAULT_BASE_URL) -> None:
+        """Wrap an Ollama API client; creating one never contacts the server."""
+        self.client = client if client is not None else OllamaClient(model=model, base_url=base_url)
+
+    @property
+    def info(self) -> ProviderInfo:
+        """Return Ollama's identity and whether its server is on this machine."""
+        from coder_ai.config.settings import is_loopback_host
+
+        endpoint = str(getattr(self.client, "base_url", ""))
+        return ProviderInfo(PROVIDER_ID, PROVIDER_NAME, endpoint, is_loopback_host(endpoint))
+
+    @property
+    def capabilities(self) -> ProviderCapabilities:
+        """Return what Ollama's API supports."""
+        return CAPABILITIES
+
+    @property
+    def model(self) -> str:
+        """Return the configured model name."""
+        return self.client.model
+
+    def _chat(self, messages: list[Message], *, model: str, tools: Sequence[ToolSpec] | None,
+              output_schema: dict[str, Any] | None, options: GenerationOptions,
+              unload_after: bool, timeout: float | None) -> ChatReply:
+        """Send one /api/chat request and normalize the reply."""
+        kwargs: dict[str, Any] = {"model": model}
+        if tools:
+            kwargs["tools"] = self.tool_definitions(tools)
+        if ollama_options := _options(options):
+            kwargs["options"] = ollama_options
+        if output_schema is not None:
+            kwargs["format"] = output_schema
+        if unload_after:
+            kwargs["keep_alive"] = 0
+        if timeout is not None:
+            kwargs["timeout"] = timeout
+        try:
+            reply = self.client.chat_once(messages, **kwargs)
+        except Exception as error:
+            raise map_error(error) from error
+        return reply_from_message(reply)
+
+    def ask(self, prompt: str) -> str:
+        """Send one prompt with no history and return the answer."""
+        try:
+            return self.client.chat(prompt)
+        except Exception as error:
+            raise map_error(error) from error
+
+    def tool_definitions(self, tools: Sequence[ToolSpec]) -> list[dict[str, Any]]:
+        """Return the tools in Ollama's /api/chat format."""
+        return [tool_definition(spec) for spec in tools]
+
+    def list_models(self) -> list[ModelEntry]:
+        """Return the installed models from /api/tags."""
+        try:
+            entries = self.client.tags().get("models", [])
+        except Exception as error:
+            raise map_error(error) from error
+        if not isinstance(entries, list):
+            raise InvalidResponse("Malformed /api/tags response: models is not a list")
+        return [ModelEntry(entry["name"], entry.get("digest") or None) for entry in entries
+                if isinstance(entry, dict) and isinstance(entry.get("name"), str)]
+
+    def model_build(self, model: str) -> str | None:
+        """Return the installed model's digest from /api/tags, or None if unknown."""
+        try:
+            entries = self.client.tags().get("models", [])
+        except Exception:  # Any failure means identity cannot be confirmed; tools stay off.
+            return None
+        wanted = {model} if ":" in model else {model, f"{model}:latest"}
+        for entry in entries if isinstance(entries, list) else ():
+            if isinstance(entry, dict) and entry.get("name") in wanted:
+                digest = entry.get("digest")
+                return digest if isinstance(digest, str) and digest else None
+        return None
+
+    def runtime_context(self, model: str) -> int | None:
+        """Return the context length /api/ps reports for the loaded model, if it does."""
+        try:
+            data = self.client.ps()
+        except Exception:  # Unknown is a valid answer; never fail a request over this.
+            return None
+        for item in data.get("models", []) if isinstance(data, dict) else []:
+            if isinstance(item, dict) and model in (item.get("name"), item.get("model")):
+                value = item.get("context_length")
+                if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                    return value
+        return None
+
+    def max_context(self, model: str) -> int | None:
+        """Return the model's trained maximum context from /api/show, if reported."""
+        try:
+            info = self.client.show(model).get("model_info")
+        except Exception:  # Optional metadata only.
+            return None
+        if not isinstance(info, dict):
+            return None
+        for key, value in info.items():
+            if str(key).endswith(".context_length") and isinstance(value, int) and value > 0:
+                return value
+        return None

@@ -1,7 +1,5 @@
 """Register tools by unique name and look them up safely."""
 
-from typing import Any
-
 from coder_ai.tools.schema import ToolDefinitionError, ToolSpec
 
 
@@ -27,6 +25,6 @@ class ToolRegistry:
         """Return registered tool names in registration order."""
         return list(self._tools)
 
-    def ollama_definitions(self) -> list[dict[str, Any]]:
-        """Return every tool in Ollama's /api/chat format."""
-        return [spec.to_ollama() for spec in self._tools.values()]
+    def specs(self) -> list[ToolSpec]:
+        """Return every registered tool definition in registration order."""
+        return list(self._tools.values())

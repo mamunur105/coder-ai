@@ -47,6 +47,6 @@ class ToolResult:
         return data
 
     def to_message(self) -> dict[str, Any]:
-        """Return the result as an Ollama 'tool' role message."""
+        """Return the result as a 'tool' role message for the conversation."""
         return {"role": "tool", "tool_name": self.tool,
                 "content": json.dumps(self.payload(), ensure_ascii=False)}

@@ -13,6 +13,8 @@ import httpx
 from coder_ai import cli
 from coder_ai.compatibility import assess_model
 from coder_ai.models.schema import STATE_READY, ModelInfo, ModelInventory, OllamaStatus
+from coder_ai.providers import InvalidResponse
+from coder_ai.providers.ollama import reply_from_message
 from coder_ai.tools.readiness import readiness_rows, recommend_for_tools, run_tests
 from coder_ai.tools.validation import (
     ATTEMPT_INVALID,
@@ -45,7 +47,7 @@ class ClassifyReplyTests(unittest.TestCase):
 
     def test_genuine_structured_call(self) -> None:
         """Accept a schema-valid structured call."""
-        self.assertEqual(classify_reply(GOOD)[0], ATTEMPT_STRUCTURED)
+        self.assertEqual(classify_reply(reply_from_message(GOOD))[0], ATTEMPT_STRUCTURED)
 
     def test_text_representations_are_never_calls(self) -> None:
         """Treat JSON, Markdown, <tool_call> and prose as text."""
@@ -54,7 +56,7 @@ class ClassifyReplyTests(unittest.TestCase):
                         '<tool_call>{"name": "report_ready", "arguments": {}}</tool_call>',
                         "I will now call report_ready."):
             with self.subTest(content=content[:20]):
-                self.assertEqual(classify_reply(reply(content))[0], ATTEMPT_TEXT)
+                self.assertEqual(classify_reply(reply_from_message(reply(content)))[0], ATTEMPT_TEXT)
 
     def test_invalid_structured_calls(self) -> None:
         """Reject malformed, unknown and invalid structured calls."""
@@ -66,16 +68,18 @@ class ClassifyReplyTests(unittest.TestCase):
             structured(status="ok", extra=True),
             structured(),
             reply(calls=[{"function": {"name": "report_ready", "arguments": '{"status": "ok"}'}}]),
-            "not a message",
         ]
         for message in cases:
             with self.subTest(message=str(message)[:40]):
-                self.assertEqual(classify_reply(message)[0], ATTEMPT_INVALID)
+                self.assertEqual(classify_reply(reply_from_message(message))[0], ATTEMPT_INVALID)
+        # A reply that is not a message object is rejected by the adapter and never counts.
+        with self.assertRaises(InvalidResponse):
+            reply_from_message("not a message")
 
     def test_missing_and_empty_tool_calls(self) -> None:
         """Treat a plain answer, with or without an empty list, as no call."""
-        self.assertEqual(classify_reply(reply("Ready."))[0], "no_call")
-        self.assertEqual(classify_reply(reply("Ready.", calls=[]))[0], "no_call")
+        self.assertEqual(classify_reply(reply_from_message(reply("Ready.")))[0], "no_call")
+        self.assertEqual(classify_reply(reply_from_message(reply("Ready.", calls=[])))[0], "no_call")
 
 
 class ValidatorTests(unittest.TestCase):
@@ -139,11 +143,11 @@ class ValidatorTests(unittest.TestCase):
                 self.assertEqual(result.status, FAILED)
                 self.assertIn(text, result.reason)
 
-    def test_keep_alive_is_passed_through(self) -> None:
-        """Let callers unload models after testing."""
+    def test_unload_after_is_passed_through(self) -> None:
+        """Let callers unload models after testing (Ollama keep_alive=0)."""
         client = mock.Mock()
         client.chat_once.return_value = GOOD
-        validate_tool_calling(client, "m:1", keep_alive=0)
+        validate_tool_calling(client, "m:1", unload_after=True)
         self.assertEqual(client.chat_once.call_args.kwargs["keep_alive"], 0)
 
 
@@ -224,9 +228,9 @@ class ReadinessTests(unittest.TestCase):
         self.tested: list[tuple[str, object]] = []
         self.results: dict[str, str] = {}
 
-    def validator(self, client, model: str, keep_alive=None) -> ValidationResult:
+    def validator(self, client, model: str, unload_after=False) -> ValidationResult:
         """Record the test and return the configured status."""
-        self.tested.append((model, keep_alive))
+        self.tested.append((model, unload_after))
         return ValidationResult(model, self.results.get(model, VERIFIED), "scripted")
 
     def run_tool_tests(self, rows, names, refresh=False, active="a:7b"):
@@ -271,7 +275,7 @@ class ReadinessTests(unittest.TestCase):
         rows = readiness_rows(inventory(installed("a:7b", "sha256:a"), installed("b:7b", "sha256:b")),
                               apple(), self.store)
         self.run_tool_tests(rows, ["a:7b", "b:7b"], active="a:7b")
-        self.assertEqual(dict(self.tested), {"a:7b": None, "b:7b": 0})
+        self.assertEqual(dict(self.tested), {"a:7b": False, "b:7b": True})
 
     def test_verified_model_ranks_first_but_hardware_still_matters(self) -> None:
         """Prefer verified models, never recommending ones the hardware cannot run."""
@@ -330,7 +334,7 @@ class CommandTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def validator(self, client, model: str, keep_alive=None) -> ValidationResult:
+    def validator(self, client, model: str, unload_after=False) -> ValidationResult:
         """Record a test and return the scripted status."""
         self.tested.append(model)
         return ValidationResult(model, self.results[model], "scripted reason")

@@ -43,7 +43,7 @@ def _string_list(maximum: int) -> dict[str, Any]:
     return {"type": "array", "items": {"type": "string"}, "maxItems": maximum}
 
 
-# Sent to Ollama as the structured output format. The reply is still validated here.
+# Sent to the provider as the structured output schema. The reply is still validated here.
 PLAN_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,

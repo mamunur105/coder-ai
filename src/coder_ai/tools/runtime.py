@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from coder_ai.core.ollama_client import OllamaClient
+from coder_ai.providers.base import ChatProvider
 from coder_ai.tools.builtin import builtin_registry
 from coder_ai.tools.capability import CapabilityGate
 from coder_ai.tools.executor import ToolExecutor, TurnLimits
@@ -34,7 +34,7 @@ class ToolRuntime:
         except WorkspaceError as error:
             return cls(None, gate, unavailable_reason=str(error))
 
-    def session(self, client: OllamaClient, model: str, approver: Approver = deny_all) -> ToolSession:
+    def session(self, provider: ChatProvider, model: str, approver: Approver = deny_all) -> ToolSession:
         """Return a tool session for one turn."""
-        return ToolSession(client, model, self.registry, ToolExecutor(self.registry, approver),
+        return ToolSession(provider, model, self.registry, ToolExecutor(self.registry, approver),
                            self.limits)

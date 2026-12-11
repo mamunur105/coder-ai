@@ -156,6 +156,31 @@ def build_parser() -> argparse.ArgumentParser:
     plan_clear.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     for sub in (create, plan_show, plan_list, plan_validate, plan_status, plan_next, replan, answer):
         sub.add_argument("--json", action="store_true", help="print machine-readable JSON")
+
+    provider = commands.add_parser(
+        "provider",
+        help="show or choose the AI provider and manage provider API keys",
+        description="Ollama (local) is the default provider and needs no API key. API keys are "
+                    "kept only in the system credential store, never in the config file, and are "
+                    "never shown.",
+        epilog="Without an action, lists the providers.",
+    )
+    provider_actions = provider.add_subparsers(dest="provider_action", metavar="ACTION")
+    provider_actions.add_parser("list", help="list the available providers and the active one")
+    provider_use = provider_actions.add_parser("use", help="make a provider the active one")
+    provider_use.add_argument("name", help="a provider name from `coder provider list`")
+    key = provider_actions.add_parser("key", help="manage a provider's API key in the system "
+                                                  "credential store")
+    key_actions = key.add_subparsers(dest="key_action", metavar="ACTION", required=True)
+    key_set = key_actions.add_parser("set", help="save or replace a provider's API key "
+                                                 "(hidden input)")
+    key_set.add_argument("name", help="the provider")
+    key_set.add_argument("--stdin", action="store_true",
+                         help="read the key from standard input instead of a hidden prompt")
+    key_remove = key_actions.add_parser("remove", help="delete a provider's stored API key")
+    key_remove.add_argument("name", help="the provider")
+    key_remove.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    key_actions.add_parser("status", help="check whether secure credential storage is available")
     return parser
 
 
@@ -255,6 +280,130 @@ def run_context(action: str | None, args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_api_key(name: str, from_stdin: bool) -> str | None:
+    """Read an API key without echoing it; None if no safe input is available."""
+    if from_stdin:
+        from coder_ai.providers.credentials import MAX_SECRET_LENGTH
+
+        return sys.stdin.readline(MAX_SECRET_LENGTH + 2)  # parse_secret rejects longer keys
+    if not sys.stdin.isatty():
+        print("No terminal for hidden input. Pipe the key with --stdin instead.", file=sys.stderr)
+        return None
+    import getpass
+
+    return getpass.getpass(f"API key for {name} (input is hidden): ")
+
+
+def run_provider(action: str | None, args: argparse.Namespace) -> int:
+    """Show or choose the provider and manage API keys.
+
+    Exit codes: 0 done, 1 refused or storage failed, 2 bad config or invalid request.
+    Key values are never printed.
+    """
+    from coder_ai.config.editor import set_configured_provider
+    from coder_ai.config.settings import config_path, resolve_settings
+    from coder_ai.models.report import clean
+    from coder_ai.providers.base import ProviderConfigurationError
+    from coder_ai.providers.credentials import CredentialStore, CredentialStoreError, parse_secret
+    from coder_ai.providers.registry import UnknownProviderError, provider_spec, provider_specs
+
+    store = CredentialStore()
+
+    def key_state(spec) -> str:
+        """Describe whether the provider's key is stored, without showing it."""
+        if not spec.requires_api_key:
+            return "no API key needed"
+        try:
+            return "API key stored" if store.has(spec.id) else "no API key stored"
+        except CredentialStoreError as error:
+            return f"API key unknown ({error})"
+
+    try:
+        if action in (None, "list"):
+            settings, sources = resolve_settings()
+            print(f"Active provider: {settings.provider} (from {sources['provider']})")
+            print("Available providers:")
+            for spec in provider_specs():
+                marker = "*" if spec.id == settings.provider else " "
+                where = "local" if spec.local else "cloud"
+                print(f"  {marker} {spec.id:<10} {spec.name}, {where}, {spec.description}; "
+                      f"{key_state(spec)}")
+            return 0
+
+        if action == "use":
+            spec = provider_spec(args.name)
+            path = config_path()
+            set_configured_provider(path, spec.id)
+            print(f"Active provider set to {spec.id} in {path}.")
+            if spec.requires_api_key and key_state(spec) != "API key stored":  # never the value
+                print(f"Note: {spec.name} needs an API key. Save one with "
+                      f"`coder provider key set {spec.id}`.")
+            try:
+                settings, sources = resolve_settings()
+            except ConfigError as error:
+                print(f"Configuration error: {error}", file=sys.stderr)
+                return 2
+            if settings.provider != spec.id:
+                print(f"Note: {sources['provider']} overrides the config file; the active provider "
+                      f"is still {settings.provider}.")
+            return 0
+
+        if args.key_action == "status":
+            status = store.status()
+            if not status.available:
+                print(f"Secure credential storage: unavailable. {status.problem}")
+                return 1
+            print(f"Secure credential storage: available ({status.backend}).")
+            for spec in provider_specs():
+                if spec.requires_api_key:
+                    print(f"  {spec.id}: {key_state(spec)}")
+            if not any(spec.requires_api_key for spec in provider_specs()):
+                print("No available provider uses an API key.")
+            return 0
+
+        spec = provider_spec(args.name)
+        if not spec.requires_api_key:
+            print(f"{spec.name} does not use an API key; nothing was changed.", file=sys.stderr)
+            return 2
+
+        if args.key_action == "set":
+            text = _read_api_key(spec.name, args.stdin)
+            if text is None:
+                return 2
+            try:
+                secret = parse_secret(text)
+            except ValueError as error:
+                print(f"Not saved: {error}", file=sys.stderr)
+                return 2
+            replaced = store.save(spec.id, secret)
+            print(f"{'Replaced' if replaced else 'Saved'} the API key for {spec.name} in "
+                  f"{store.status().backend}.")
+            return 0
+
+        if args.key_action == "remove":
+            if not store.has(spec.id):
+                print(f"No API key is stored for {spec.name}.")
+                return 0
+            if not args.yes and not _confirm(f"Delete the stored API key for {spec.name}?"):
+                return 1
+            store.delete(spec.id)
+            print(f"Deleted the API key for {spec.name}.")
+            return 0
+    except (ConfigError, UnknownProviderError) as error:
+        print(f"Configuration error: {clean(str(error))}", file=sys.stderr)
+        return 2
+    except CredentialStoreError as error:
+        print(f"Secure credential storage error: {error}", file=sys.stderr)
+        return 1
+    except ProviderConfigurationError as error:
+        print(f"Provider configuration error: {error}", file=sys.stderr)
+        return 2
+    except OSError as error:
+        print(f"Could not update the configuration: {error}", file=sys.stderr)
+        return 1
+    return 2  # pragma: no cover - argparse rejects unknown actions
+
+
 def run_plan(action: str | None, args: argparse.Namespace) -> int:
     """Plan and track work. Exit codes: 0 done, 1 refused, invalid or failed, 2 bad config."""
     from coder_ai.agent import PlanError, PlanOrchestrator
@@ -268,8 +417,9 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
         plan_json,
     )
     from coder_ai.agent.validator import validate_plan
-    from coder_ai.core.ollama_client import OllamaClient
     from coder_ai.models.report import json_text
+    from coder_ai.providers import ChatProvider, create_provider
+    from coder_ai.providers.base import ProviderConfigurationError
 
     action = action or "status"
     manager, code = _context_manager()
@@ -279,12 +429,13 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
     plans.load()
     as_json = getattr(args, "json", False)
 
-    def client() -> OllamaClient:
-        """Return the configured Ollama client."""
+    def client() -> ChatProvider:
+        """Return the configured provider (Ollama by default); nothing is contacted yet."""
         settings = load_settings()
+        provider = create_provider(settings)
         if not as_json:
             print(f"Planning with {settings.model} (local, nothing is executed)...", flush=True)
-        return OllamaClient(model=settings.model, base_url=settings.ollama_host)
+        return provider
 
     def show(plan, extra: str = "") -> None:
         """Print a plan as JSON or text."""
@@ -312,8 +463,8 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
                 _print_report(format_list(items, active))
             return 0
         if action == "create":
-            ollama = client()
-            plan = plans.create(args.request, ollama, ollama.model)
+            provider = client()
+            plan = plans.create(args.request, provider, provider.model)
             show(plan, format_plan_changes(None, plans.notes))
             return 1 if plan.planning_error else 0
         if action == "use":
@@ -367,18 +518,19 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
             plan = plans.reject(args.reason)
             print(f"Plan {plan.status}. Its history is kept.")
         elif action == "replan":
-            ollama = client()
-            plan, changes = plans.replan(args.change, ollama, ollama.model)
+            provider = client()
+            plan, changes = plans.replan(args.change, provider, provider.model)
             show(plan, format_plan_changes(changes, plans.notes))
         elif action == "answer":
             question = next((q for q in plans.plan.blocking_questions if q.number == args.number), None)
-            ollama = client() if question is not None else None
-            plan, replanned = plans.answer(args.number, args.text, ollama, ollama.model if ollama else "")
+            provider = client() if question is not None else None
+            plan, replanned = plans.answer(args.number, args.text, provider,
+                                           provider.model if provider else "")
             show(plan, "Planned again with your answer." if replanned else "Answer recorded.")
             return 1 if plan.planning_error else 0
         elif action == "retry":
-            ollama = client()
-            plan = plans.retry(ollama, ollama.model)
+            provider = client()
+            plan = plans.retry(provider, provider.model)
             show(plan, format_plan_changes(None, plans.notes))
             return 1 if plan.planning_error else 0
         elif action == "task":
@@ -396,6 +548,9 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
         return 1
     except ConfigError as error:
         print(f"Configuration error: {error}", file=sys.stderr)
+        return 2
+    except ProviderConfigurationError as error:
+        print(f"Provider configuration error: {error}", file=sys.stderr)
         return 2
     if plans.save_error:
         print(f"Warning: the plan could not be saved ({plans.save_error}).", file=sys.stderr)
@@ -426,6 +581,7 @@ def show_tool_tests(model: str | None, test_all: bool, refresh: bool, as_json: b
     """
     from coder_ai.core.ollama_client import OllamaClient
     from coder_ai.models.report import format_inventory
+    from coder_ai.providers.ollama import OllamaProvider
     from coder_ai.tools.readiness import readiness_json, readiness_rows, readiness_table, run_tests
 
     inventory, code, active, profile, store = _tool_context()
@@ -451,8 +607,9 @@ def show_tool_tests(model: str | None, test_all: bool, refresh: bool, as_json: b
             print(text, flush=True)
 
     host = inventory.status.host or ""
-    client = OllamaClient(model=active, base_url=host)
-    rows = run_tests(client, rows, names, refresh, store, inventory.status.api_version, active, progress)
+    # Testing installed Ollama models is local model management, so it uses Ollama directly.
+    provider = OllamaProvider(OllamaClient(model=active, base_url=host))
+    rows = run_tests(provider, rows, names, refresh, store, inventory.status.api_version, active, progress)
     if as_json:
         print(json.dumps(readiness_json(rows, active), indent=2))
     else:
@@ -574,9 +731,17 @@ def launch_ui() -> int:
     except ConfigError as error:
         print(f"Configuration error: {error}", file=sys.stderr)
         return 2
+    from coder_ai.providers.base import ProviderConfigurationError
+
     folder = Path.cwd()
-    CoderApp(settings, tools=ToolRuntime.for_folder(folder),
-             context=ContextManager.for_folder(folder, settings=context_settings)).run()
+    try:
+        app = CoderApp(settings, tools=ToolRuntime.for_folder(folder),
+                       context=ContextManager.for_folder(folder, settings=context_settings))
+    except ProviderConfigurationError as error:
+        print(f"Provider configuration error: {error}", file=sys.stderr)
+        print("Run `coder provider list` to check the provider setup.", file=sys.stderr)
+        return 2
+    app.run()
     return 0
 
 
@@ -602,6 +767,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "plan":
         return run_plan(args.plan_action, args)
+
+    if args.command == "provider":
+        return run_provider(args.provider_action, args)
 
     if args.command == "models":
         if args.models_action == "test-tools":

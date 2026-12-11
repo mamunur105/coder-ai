@@ -5,8 +5,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
-import httpx
-
 from coder_ai.agent.decomposer import (
     PLAN_JSON_SCHEMA,
     ModelOutputError,
@@ -32,6 +30,8 @@ from coder_ai.context.limits import ContextOverflow
 from coder_ai.context.manager import ContextManager
 from coder_ai.context.memory import new_session_id
 from coder_ai.context.schema import BuiltContext
+from coder_ai.providers.base import GenerationOptions, ProviderError
+from coder_ai.providers.registry import as_provider
 
 PLAN_SYSTEM_PROMPT = (
     "You are the planning component of CODER AI, a local coding assistant. Write a development "
@@ -49,7 +49,7 @@ PLAN_SYSTEM_PROMPT = (
     "says how to check the task (for example which test to run). priority is high, medium or "
     "low; complexity is small, medium or large. Keep every text short."
 )
-PLAN_OPTIONS = {"temperature": 0}
+PLAN_TEMPERATURE = 0
 PLAN_OUTPUT_TOKENS = 1536
 RETRY_NOTE_TOKENS = 120
 MAX_ATTEMPTS = 2
@@ -84,7 +84,7 @@ def _check_cancel(cancel: threading.Event | None) -> None:
         raise PlanningCancelled("Planning was cancelled. Your request is kept; use retry to plan again.")
 
 
-def ask_model(context: ContextManager, client: Any, model: str, message: str, *,
+def ask_model(context: ContextManager, provider: Any, model: str, message: str, *,
               check: Callable[[ModelPlan], Sequence[str]] | None = None,
               cancel: threading.Event | None = None) -> PlannerReply:
     """Send one planning request (and at most one corrected retry) and return the proposal.
@@ -93,26 +93,26 @@ def ask_model(context: ContextManager, client: Any, model: str, message: str, *,
     problems are sent back once. Raises PlanningError, PlanningCancelled or ContextOverflow.
     """
     _check_cancel(cancel)
-    window = context.window(client, model)
+    provider = as_provider(provider)
+    window = context.window(provider, model)
     out = output_tokens(window.tokens)
     base_response = min(context.settings.response_tokens, window.tokens // 4)
-    built = context.prepare(message, client, model, base_system=PLAN_SYSTEM_PROMPT,
+    built = context.prepare(message, provider, model, base_system=PLAN_SYSTEM_PROMPT,
                             reserved_tokens=max(0, out - base_response) + RETRY_NOTE_TOKENS)
-    options = {**PLAN_OPTIONS, "num_predict": out}
+    options = GenerationOptions(temperature=PLAN_TEMPERATURE, max_output_tokens=out)
     messages = built.messages
     rejected: list[str] = []
     for attempt in range(1, MAX_ATTEMPTS + 1):
         _check_cancel(cancel)
         try:
-            reply = client.chat_once(messages, options=options, model=model, format=PLAN_JSON_SCHEMA)
-        except (httpx.HTTPError, OSError, ValueError) as error:
-            raise PlanningError(f"Could not get a plan from Ollama: {error}") from error
+            reply = provider.chat(messages, options=options, model=model, output_schema=PLAN_JSON_SCHEMA)
+        except ProviderError as error:
+            raise PlanningError(f"Could not get a plan from {provider.info.name}: {error}") from error
         _check_cancel(cancel)
-        content = reply.get("content") if isinstance(reply, dict) else None
         try:
-            if not isinstance(content, str):
+            if not reply.content:
                 raise ModelOutputError("the reply had no text")
-            proposal = parse_model_plan(content)
+            proposal = parse_model_plan(reply.content)
             problems = list(check(proposal)) if check is not None else []
             if problems:
                 raise ModelOutputError("; ".join(problems))

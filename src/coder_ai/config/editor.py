@@ -13,6 +13,8 @@ from coder_ai.config.settings import DEFAULT_CONFIG_TEMPLATE, ConfigError
 _SECTION = re.compile(r"^\s*\[([^\]]+)\]\s*(#.*)?$")
 _MODEL_LINE = re.compile(r"^\s*model\s*=")
 _COMMENTED_MODEL_LINE = re.compile(r"^\s*#\s*model\s*=")
+_PROVIDER_LINE = re.compile(r"^\s*provider\s*=")
+_COMMENTED_PROVIDER_LINE = re.compile(r"^\s*#\s*provider\s*=")
 
 
 def atomic_write_text(path: Path, text: str) -> None:
@@ -73,4 +75,41 @@ def set_configured_model(path: Path, model: str) -> None:
         raise ConfigError(f"Refusing to write an invalid config file: {error}") from error
     if parsed.get("ollama", {}).get("model") != model:
         raise ConfigError("Refusing to write: the model setting did not round-trip.")
+    atomic_write_text(path, updated)
+
+
+def with_provider(text: str, provider: str) -> str:
+    """Return config text with the top-level provider set, keeping all other lines."""
+    line = f"provider = {json.dumps(provider)}"
+    lines = text.splitlines()
+    first_section = commented_index = None
+    for index, current in enumerate(lines):
+        if _SECTION.match(current):
+            first_section = index
+            break
+        if _PROVIDER_LINE.match(current):
+            lines[index] = line
+            return "\n".join(lines) + "\n"
+        if commented_index is None and _COMMENTED_PROVIDER_LINE.match(current):
+            commented_index = index
+
+    if commented_index is not None:
+        lines[commented_index] = line
+    elif first_section is not None:
+        lines[first_section:first_section] = [line, ""]
+    else:
+        lines.append(line)
+    return "\n".join(lines) + "\n"
+
+
+def set_configured_provider(path: Path, provider: str) -> None:
+    """Save the active provider to the config file; raise without writing if invalid."""
+    original = path.read_text(encoding="utf-8") if path.exists() else DEFAULT_CONFIG_TEMPLATE
+    updated = with_provider(original, provider)
+    try:
+        parsed: dict[str, Any] = tomllib.loads(updated)
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigError(f"Refusing to write an invalid config file: {error}") from error
+    if parsed.get("provider") != provider:
+        raise ConfigError("Refusing to write: the provider setting did not round-trip.")
     atomic_write_text(path, updated)

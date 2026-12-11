@@ -32,6 +32,9 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+# OS credential store access (macOS Keychain, Windows Credential Manager, Secret Service) for
+# provider API keys. Not needed for Ollama.
+credentials = ["keyring>=25.0"]
 
 [project.scripts]
 coder = "coder_ai.cli:main"

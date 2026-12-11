@@ -28,9 +28,15 @@ from coder_ai.config.settings import Settings
 from coder_ai.context.limits import ContextOverflow, estimate_tokens
 from coder_ai.context.manager import ContextManager
 from coder_ai.context.report import format_changes, format_project, format_session
-from coder_ai.core.ollama_client import OllamaClient
+from coder_ai.providers import ChatProvider, create_provider
 from coder_ai.models.report import clean_lines
-from coder_ai.tools.capability import CAP_FAILED, SOURCE_RUNTIME, Capability, model_digest
+from coder_ai.tools.capability import (
+    CAP_FAILED,
+    CAP_UNSUPPORTED,
+    SOURCE_RUNTIME,
+    Capability,
+    model_digest,
+)
 from coder_ai.tools.executor import TurnState
 from coder_ai.tools.permissions import ApprovalRequest
 from coder_ai.tools.results import STATUS_REJECTED, STATUS_SUCCESS
@@ -64,6 +70,7 @@ COMMAND_HELP = (
     ("/decide TEXT", "record a decision"),
     ("/todo TEXT", "record an open item; /done N removes item N"),
     ("/plan ...", "plan a request as tasks and track them (/plan help)"),
+    ("/provider", "show the active AI provider (change it with `coder provider`)"),
 )
 PLAN_HELP = (
     ("/plan create TEXT", "ask the local model for a draft plan (Esc cancels)"),
@@ -231,10 +238,8 @@ class CoderApp(App):
         self.capability: Capability | None = None
         self._turn: TurnState | None = None
         settings = settings or Settings()
-        self.ollama = OllamaClient(
-            model=settings.model,
-            base_url=settings.ollama_host,
-        )
+        # Creating the provider never contacts it; Ollama is the default.
+        self.provider: ChatProvider = create_provider(settings)
         # No external provider exists yet; integrations must set this only
         # from a real configuration and connection check.
         self.supervisor_status = "Not configured"
@@ -244,12 +249,12 @@ class CoderApp(App):
     @property
     def model_label(self) -> str:
         """Return the speaker label for answers from the configured model."""
-        return f"AI ({self.ollama.model})" if self.ollama.model else "AI"
+        return f"AI ({self.provider.model})" if self.provider.model else "AI"
 
     def status_line(self, state: str = "") -> str:
         """Build the status text from the configured model and supervisor."""
-        if self.ollama.model:
-            local = f"Local AI: {self.ollama.model}"
+        if self.provider.model:
+            local = f"Local AI: {self.provider.model}"
             if state:
                 local = f"{local} ({state})"
         else:
@@ -314,10 +319,10 @@ class CoderApp(App):
         conversation = self.query_one("#conversation", RichLog)
 
         conversation.write("[bold green]Welcome to CODER AI![/bold green]")
-        if self.ollama.model:
+        if self.provider.model:
             conversation.write(
-                Text(f"Local model: {self.ollama.model} via Ollama at "
-                     f"{self.ollama.base_url}")
+                Text(f"Local model: {self.provider.model} via {self.provider.info.name} at "
+                     f"{self.provider.info.endpoint}")
             )
             conversation.write("Describe a programming task to get started.")
         else:
@@ -327,7 +332,7 @@ class CoderApp(App):
         conversation.write("")
         if self.context is not None:
             self.load_context()
-        if self.tools is not None and self.ollama.model:
+        if self.tools is not None and self.provider.model:
             self._announce_tools()
 
         self.query_one("#prompt", Input).focus()
@@ -390,6 +395,24 @@ class CoderApp(App):
         width = max(len(name) for name, _ in COMMAND_HELP)
         return "\n".join(["Commands:"] + [f"  {name:<{width}}  {text}" for name, text in COMMAND_HELP])
 
+    def _provider_text(self) -> str:
+        """Describe the active provider. Never shows or reads an API key."""
+        from coder_ai.providers.registry import provider_spec
+
+        info = self.provider.info
+        try:
+            key = ("an API key from the system credential store"
+                   if provider_spec(info.id).requires_api_key else "no API key needed")
+        except ValueError:
+            key = "API key use unknown"
+        return "\n".join([
+            f"Provider: {info.name} ({info.id}), {'local' if info.local else 'cloud'}, "
+            f"at {info.endpoint}; {key}.",
+            f"Model: {self.provider.model}",
+            "Change the provider with `coder provider use NAME` and manage API keys with "
+            "`coder provider key`, outside this terminal; restart CODER AI afterwards.",
+        ])
+
     def handle_command(self, text: str) -> None:
         """Run a context command typed into the prompt."""
         command, _, argument = text.partition(" ")
@@ -405,6 +428,8 @@ class CoderApp(App):
             self.refresh_context()
         elif command == "/session":
             self._show_block(format_session(context))
+        elif command == "/provider":
+            self._show_block(self._provider_text())
         elif command == "/context":
             self._show_block(self._last_context_text())
         elif command == "/new":
@@ -504,7 +529,7 @@ class CoderApp(App):
         """Check the arguments, then plan with the model in a worker thread."""
         if self._plan_cancel is not None:
             raise PlanError("Planning is already running; press Esc to cancel it.")
-        if not self.ollama.model:
+        if not self.provider.model:
             raise PlanError("No local model is configured.")
         if action in ("create", "replan") and not text:
             raise PlanError(f"Usage: /plan {action} TEXT")
@@ -517,7 +542,7 @@ class CoderApp(App):
         if action in ("replan", "answer", "retry") and self.plans.plan is None:
             raise PlanError("No active plan. Use /plan create TEXT to plan a request.")
         self._plan_cancel = threading.Event()
-        self._note(f"Planning with {self.ollama.model}; nothing is executed. Press Esc to cancel.", "dim")
+        self._note(f"Planning with {self.provider.model}; nothing is executed. Press Esc to cancel.", "dim")
         self.query_one("#status", Static).update(self.status_line("planning..."))
         self.run_planning(action, text.strip(), number, self._plan_cancel)
 
@@ -529,14 +554,14 @@ class CoderApp(App):
         message = ""
         try:
             if action == "create":
-                plan = plans.create(text, self.ollama, self.ollama.model, cancel)
+                plan = plans.create(text, self.provider, self.provider.model, cancel)
             elif action == "retry":
-                plan = plans.retry(self.ollama, self.ollama.model, cancel)
+                plan = plans.retry(self.provider, self.provider.model, cancel)
             elif action == "answer":
-                plan, replanned = plans.answer(number, text, self.ollama, self.ollama.model, cancel)
+                plan, replanned = plans.answer(number, text, self.provider, self.provider.model, cancel)
                 message = "Planned again with your answer." if replanned else "Answer recorded."
             else:
-                plan, changes = plans.replan(text, self.ollama, self.ollama.model, cancel)
+                plan, changes = plans.replan(text, self.provider, self.provider.model, cancel)
                 message = format_plan_changes(changes, [])
             notes = format_plan_changes(None, plans.notes)
             self.call_from_thread(self._show_block, format_plan(plan))
@@ -597,26 +622,33 @@ class CoderApp(App):
         if self.tools.workspace is None:
             self._note(f"Project tools are disabled: {self.tools.unavailable_reason}")
             return
-        self._note(f"Checking whether {self.ollama.model} can use project tools...")
-        self.check_tool_capability(self.ollama.model)
+        self._note(f"Checking whether {self.provider.model} can use project tools...")
+        self.check_tool_capability(self.provider.model)
 
     @work(thread=True, exclusive=True, group="capability")
     def check_tool_capability(self, model: str) -> None:
         """Use a saved result for this exact model build, or test it, in the background."""
-        digest = model_digest(self.ollama, model)
+        name = self.provider.info.name
+        if not self.provider.capabilities.native_tool_calling:
+            # Unsupported is reported as such; tools are never enabled by assumption.
+            capability = Capability(model, CAP_UNSUPPORTED, SOURCE_RUNTIME,
+                                    f"{name} does not support native structured tool calls.")
+            self.call_from_thread(self._capability_ready, capability)
+            return
+        digest = model_digest(self.provider, model)
         capability = self.tools.gate.known(model, digest)
         if capability is None and digest is None:
             capability = Capability(model, CAP_FAILED, SOURCE_RUNTIME,
-                                    "Ollama did not list this model, so it could not be tested.")
+                                    f"{name} did not list this model, so it could not be tested.")
         elif capability is None:
             self.call_from_thread(self._note, "Testing structured tool calling with 3 harmless "
                                               "prompts (nothing is executed)...")
-            capability = self.tools.gate.verify(self.ollama, model, digest)
+            capability = self.tools.gate.verify(self.provider, model, digest)
         self.call_from_thread(self._capability_ready, capability)
 
     def _capability_ready(self, capability: Capability) -> None:
         """Show the verification result for the active model."""
-        if capability.model == self.ollama.model:
+        if capability.model == self.provider.model:
             self.capability = capability
             self._note(capability.notice())
 
@@ -624,18 +656,18 @@ class CoderApp(App):
         """Return True only when the workspace is valid and tool calling is verified."""
         return (self.tools is not None and self.tools.workspace is not None
                 and self.capability is not None and self.capability.enabled
-                and self.capability.model == self.ollama.model)
+                and self.capability.model == self.provider.model)
 
     @work(thread=True, exclusive=True, group="tools")
     def run_tool_turn(self, prompt: str) -> None:
         """Answer a prompt with structured tool calls, in a worker thread."""
-        session = self.tools.session(self.ollama, self.ollama.model, self._approve_from_thread)
+        session = self.tools.session(self.provider, self.provider.model, self._approve_from_thread)
         context_text, history = "", None
         if self.context is not None:
-            definitions = json.dumps(self.tools.registry.ollama_definitions())
+            definitions = json.dumps(self.provider.tool_definitions(self.tools.registry.specs()))
             try:
                 built = self.context.prepare(
-                    prompt, self.ollama, self.ollama.model, base_system=TOOL_CONTEXT_HEADER,
+                    prompt, self.provider, self.provider.model, base_system=TOOL_CONTEXT_HEADER,
                     reserved_tokens=estimate_tokens(TOOL_SYSTEM_PROMPT + definitions),
                     reserved_fraction=TOOL_RESULT_RESERVE)
             except ContextOverflow as error:
@@ -721,7 +753,8 @@ class CoderApp(App):
         if outcome.final_text:
             self.last_answer = outcome.final_text
             self.conversation_history.append(f"{self.model_label}:\n{outcome.final_text}")
-        state = "connection error, check Ollama" if outcome.error and "Ollama" in outcome.error \
+        name = self.provider.info.name
+        state = f"connection error, check {name}" if outcome.error and name in outcome.error \
             else "connected"
         self.query_one("#status", Static).update(self.status_line(state))
         if self.context is not None:
@@ -761,7 +794,7 @@ class CoderApp(App):
 
         conversation = self.query_one("#conversation", RichLog)
 
-        if not self.ollama.model:
+        if not self.provider.model:
             conversation.write("[bold red]No local model configured.[/bold red]")
             conversation.write(
                 Text("Set ollama.model in your config file, then restart CODER AI.")
@@ -784,17 +817,17 @@ class CoderApp(App):
         if self.tools_active():
             self.run_tool_turn(prompt)
         else:
-            self.ask_ollama(prompt)
+            self.ask_model(prompt)
 
     @work
-    async def ask_ollama(self, prompt: str) -> None:
-        """Run the Ollama request without blocking the terminal UI."""
+    async def ask_model(self, prompt: str) -> None:
+        """Run the chat request without blocking the terminal UI."""
         conversation = self.query_one("#conversation", RichLog)
 
         try:
             if self.context is None:
                 response = await asyncio.to_thread(
-                    self.ollama.chat,
+                    self.provider.ask,
                     prompt,
                 )
             else:
@@ -819,7 +852,7 @@ class CoderApp(App):
             conversation.write(Text(str(error)))
 
             self.query_one("#status", Static).update(
-                self.status_line("connection error, check Ollama")
+                self.status_line(f"connection error, check {self.provider.info.name}")
             )
 
         finally:
@@ -830,15 +863,14 @@ class CoderApp(App):
     async def _ask_with_context(self, prompt: str) -> str | None:
         """Send the prompt with project context and memory; None if it could not fit."""
         try:
-            built = await asyncio.to_thread(self.context.prepare, prompt, self.ollama,
-                                            self.ollama.model)
+            built = await asyncio.to_thread(self.context.prepare, prompt, self.provider,
+                                            self.provider.model)
         except ContextOverflow as error:
             self._note(str(error), "bold red")
             self.query_one("#status", Static).update(self.status_line())
             return None
-        reply = await asyncio.to_thread(self.ollama.chat_once, built.messages)
-        content = reply.get("content")
-        response = content if isinstance(content, str) else ""
+        reply = await asyncio.to_thread(self.provider.chat, built.messages)
+        response = reply.content
         await asyncio.to_thread(self.context.record_exchange, prompt, response)
         return response
 

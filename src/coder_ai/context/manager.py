@@ -28,6 +28,7 @@ from coder_ai.context.retrieval import KeywordRetriever, Retriever, named_paths,
 from coder_ai.context.scanner import ScanLimits, scan_project
 from coder_ai.context.schema import BuiltContext
 from coder_ai.context.store import ContextStore, project_id
+from coder_ai.providers.registry import as_provider
 from coder_ai.tools.workspace import Workspace, WorkspaceError
 
 FRESH_SECONDS = 300
@@ -198,15 +199,17 @@ class ContextManager:
 
     # Prompt building -------------------------------------------------------------------
 
-    def window(self, client: Any, model: str) -> ContextWindow:
-        """Return the usable context window for a model, asking Ollama read-only."""
+    def window(self, provider: Any, model: str) -> ContextWindow:
+        """Return the usable context window for a model, asking the provider read-only."""
+        provider = as_provider(provider)
         if model not in self._model_max:
-            self._model_max[model] = model_max_context(client, model)
-        window = resolve_window(runtime_context(client, model), self._model_max[model], self.settings)
+            self._model_max[model] = model_max_context(provider, model)
+        window = resolve_window(runtime_context(provider, model), self._model_max[model],
+                                self.settings, provider.info.name)
         self.last_window = window
         return window
 
-    def prepare(self, request: str, client: Any, model: str, *,
+    def prepare(self, request: str, provider: Any, model: str, *,
                 base_system: str = CHAT_SYSTEM_PROMPT, reserved_tokens: int = 0,
                 reserved_fraction: float = 0.0) -> BuiltContext:
         """Return the messages for a request; raises ContextOverflow if the request cannot fit.
@@ -215,7 +218,7 @@ class ContextManager:
         caller adds, such as tool definitions and tool results.
         """
         self.ensure_fresh()
-        window = self.window(client, model)
+        window = self.window(provider, model)
         reserved_tokens += int(window.tokens * reserved_fraction)
         with self._lock:
             index = self.index

@@ -41,7 +41,7 @@ class DefaultsTests(TempConfigMixin, unittest.TestCase):
         """Use the local endpoint and Qwen Coder by default."""
         settings, sources = resolve_settings(self.config, {})
         self.assertEqual(settings, Settings("http://localhost:11434", "qwen2.5-coder:7b"))
-        self.assertEqual(sources, {"ollama_host": "default", "model": "default"})
+        self.assertEqual(sources, {"ollama_host": "default", "model": "default", "provider": "default"})
 
     def test_default_template_is_valid_and_changes_nothing(self) -> None:
         """Load the generated template as plain defaults."""

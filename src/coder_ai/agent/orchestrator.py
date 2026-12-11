@@ -128,7 +128,7 @@ class PlanOrchestrator:
 
     # Planning with the model ---------------------------------------------------------
 
-    def create(self, request: str, client: Any, model: str,
+    def create(self, request: str, provider: Any, model: str,
                cancel: threading.Event | None = None) -> Plan:
         """Plan a request with the local model and return the draft; it is never approved here."""
         request = request.strip()
@@ -137,13 +137,13 @@ class PlanOrchestrator:
         self.notes = []
         self.last_changes = None
         draft = self._save(new_plan(self.project_id, request, model))
-        return self._plan(draft, client, model, cancel)
+        return self._plan(draft, provider, model, cancel)
 
-    def _plan(self, plan: Plan, client: Any, model: str, cancel: threading.Event | None) -> Plan:
+    def _plan(self, plan: Plan, provider: Any, model: str, cancel: threading.Event | None) -> Plan:
         """Ask the model for the plan's tasks; a failure is recorded and the request kept."""
         message = request_message(plan.request, plan.requirements, plan.questions)
         try:
-            reply = ask_model(self.context, client, model, message, check=new_plan_problems,
+            reply = ask_model(self.context, provider, model, message, check=new_plan_problems,
                               cancel=cancel)
         except (PlanningError, ContextOverflow) as error:
             return self._save(failed(plan, error))
@@ -151,15 +151,15 @@ class PlanOrchestrator:
         plan, self.notes = apply_proposal(plan, reply, self.context)
         return self._save(plan)
 
-    def retry(self, client: Any, model: str, cancel: threading.Event | None = None) -> Plan:
+    def retry(self, provider: Any, model: str, cancel: threading.Event | None = None) -> Plan:
         """Plan the active draft's request again from scratch, keeping your requirements and answers."""
         plan = self._active()
         if plan.status != PLAN_DRAFT:
             raise PlanError(f"The plan is {plan.status}; use replan to change it.")
         self.notes = []
-        return self._plan(plan, client, model, cancel)
+        return self._plan(plan, provider, model, cancel)
 
-    def answer(self, number: int, text: str, client: Any, model: str,
+    def answer(self, number: int, text: str, provider: Any, model: str,
                cancel: threading.Event | None = None) -> tuple[Plan, bool]:
         """Record your answer; after the last blocking answer, plan again. Returns (plan, replanned)."""
         plan = self._active()
@@ -175,12 +175,12 @@ class PlanOrchestrator:
         if not question.blocking or plan.blocking_questions:
             return plan, False
         if plan.status == PLAN_DRAFT and not any(t.status in (IN_PROGRESS, COMPLETED) for t in plan.tasks):
-            return self._plan(plan, client, model, cancel), True
-        plan, _ = self.replan(f"The user answered question {number}: {text}", client, model, cancel,
+            return self._plan(plan, provider, model, cancel), True
+        plan, _ = self.replan(f"The user answered question {number}: {text}", provider, model, cancel,
                               keep_change=False)
         return plan, True
 
-    def replan(self, change: str, client: Any, model: str, cancel: threading.Event | None = None,
+    def replan(self, change: str, provider: Any, model: str, cancel: threading.Event | None = None,
                keep_change: bool = True) -> tuple[Plan, PlanChanges]:
         """Revise the plan for a change you describe; finished work is kept.
 
@@ -198,7 +198,7 @@ class PlanOrchestrator:
         if keep_change:
             plan = replace(plan, requirements=(*plan.requirements, Item(f"Change: {change}", SOURCE_USER)))
         try:
-            reply = ask_model(self.context, client, model, replan_message(plan, change),
+            reply = ask_model(self.context, provider, model, replan_message(plan, change),
                               check=replan_problems(plan), cancel=cancel)
         except (PlanningError, ContextOverflow) as error:
             self._save(record(self._active(), "failed", f"Replanning failed: {error}"))

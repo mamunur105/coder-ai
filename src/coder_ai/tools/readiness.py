@@ -7,12 +7,18 @@ from typing import Any
 from coder_ai.compatibility import assess_model, recommend
 from coder_ai.compatibility.memory import GIB, parameter_count
 from coder_ai.compatibility.schema import SUITABLE, Assessment
-from coder_ai.core.ollama_client import OllamaClient
+from coder_ai.providers.base import ChatProvider
 from coder_ai.hardware.models import HardwareProfile
 from coder_ai.models.catalog import CatalogEntry, catalog_entry, catalog_models
 from coder_ai.models.report import clean, format_model_size
 from coder_ai.models.schema import ModelInfo, ModelInventory
-from coder_ai.tools.validation import PROTOCOL_VERSION, VERIFIED, ValidationResult, validate_tool_calling
+from coder_ai.tools.validation import (
+    PROTOCOL_VERSION,
+    STATUSES,
+    VERIFIED,
+    ValidationResult,
+    validate_tool_calling,
+)
 from coder_ai.tools.validation_store import ValidationRecord, ValidationStore
 
 Progress = Callable[[str], None]
@@ -90,7 +96,7 @@ def readiness_rows(inventory: ModelInventory, profile: HardwareProfile,
     return rows
 
 
-def run_tests(client: OllamaClient, rows: list[ModelReadiness], names: list[str], refresh: bool,
+def run_tests(provider: ChatProvider, rows: list[ModelReadiness], names: list[str], refresh: bool,
               store: ValidationStore, ollama_version: str | None, active_model: str,
               on_progress: Progress, validator: Validator | None = None) -> list[ModelReadiness]:
     """Test the named models, reusing current results unless refresh is set."""
@@ -112,10 +118,9 @@ def run_tests(client: OllamaClient, rows: list[ModelReadiness], names: list[str]
             continue
         on_progress(f"  Testing {clean(name)} with 3 harmless prompts (local, nothing is executed)...")
         # Unload models other than the active one afterwards to limit memory use.
-        keep_alive = None if name == active_model else 0
-        result = validator(client, name, keep_alive=keep_alive)
+        result = validator(provider, name, unload_after=name != active_model)
         on_progress(f"  {clean(name)}: {result.status} - {result.reason} ({result.duration_seconds}s)")
-        if row.model.digest:
+        if row.model.digest and result.status in STATUSES:
             record = store.save(result, row.model.digest, ollama_version)
             updated.append(ModelReadiness(row.model, row.assessment, record, False, None))
         else:

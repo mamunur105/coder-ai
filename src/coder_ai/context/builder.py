@@ -1,4 +1,4 @@
-"""Build the messages sent to Ollama, keeping the most important context within the budget."""
+"""Build the messages sent to the model, keeping the most important context within the budget."""
 
 from collections.abc import Sequence
 

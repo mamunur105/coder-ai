@@ -3,11 +3,13 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from coder_ai.core.ollama_client import OllamaClient
+from coder_ai.providers.base import ChatProvider
+from coder_ai.providers.registry import as_provider
 from coder_ai.tools.validation import (
     FAILED,
     NOT_OBSERVED,
     TEXT_ONLY,
+    UNSUPPORTED,
     VERIFIED,
     ValidationResult,
     validate_tool_calling,
@@ -18,25 +20,17 @@ CAP_VERIFIED = VERIFIED
 CAP_TEXT_ONLY = TEXT_ONLY
 CAP_NOT_OBSERVED = NOT_OBSERVED
 CAP_FAILED = FAILED
+CAP_UNSUPPORTED = UNSUPPORTED
 
 SOURCE_STORED = "stored"
 SOURCE_RUNTIME = "runtime"
 
-Validator = Callable[[OllamaClient, str], ValidationResult]
+Validator = Callable[[ChatProvider, str], ValidationResult]
 
 
-def model_digest(client: OllamaClient, model: str) -> str | None:
-    """Return the installed model's digest from /api/tags, or None if unknown."""
-    try:
-        entries = client.tags().get("models", [])
-    except Exception:  # Any failure means identity cannot be confirmed; tools stay off.
-        return None
-    wanted = {model} if ":" in model else {model, f"{model}:latest"}
-    for entry in entries if isinstance(entries, list) else ():
-        if isinstance(entry, dict) and entry.get("name") in wanted:
-            digest = entry.get("digest")
-            return digest if isinstance(digest, str) and digest else None
-    return None
+def model_digest(provider: ChatProvider, model: str) -> str | None:
+    """Return the provider's identifier for the model's exact build, or None if unknown."""
+    return as_provider(provider).model_build(model)
 
 
 @dataclass(frozen=True)
@@ -62,6 +56,7 @@ class Capability:
             CAP_TEXT_ONLY: "it wrote tool calls as plain text instead of structured calls",
             CAP_FAILED: "the tool-calling test failed",
             CAP_NOT_OBSERVED: "it did not reliably make structured tool calls when tested",
+            CAP_UNSUPPORTED: "the provider does not support native structured tool calls",
         }[self.state]
         return (f"Project tools are disabled for {self.model} because {reason}. Ordinary chat "
                 "still works. Run `coder models recommend --tools` for options.")
@@ -86,11 +81,11 @@ class CapabilityGate:
         record = self.store.current(model, digest)
         return Capability.from_record(record) if record else None
 
-    def verify(self, client: OllamaClient, model: str, digest: str | None,
+    def verify(self, provider: ChatProvider, model: str, digest: str | None,
                ollama_version: str | None = None) -> Capability:
         """Run the structured tool-call test and save the result for this build."""
-        result = self.validator(client, model)
-        if digest:
+        result = self.validator(provider, model)
+        if digest and result.status != CAP_UNSUPPORTED:
             try:
                 return Capability.from_record(self.store.save(result, digest, ollama_version))
             except OSError as error:
