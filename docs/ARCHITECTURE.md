@@ -42,7 +42,7 @@ Legend: **Implemented** = in code with tests · **Partial** = foundation exists,
 | External supervisor | Partial (placeholder) | Status line shows "Not configured" |
 | Logging | Partial | Log folder is created; nothing is written |
 | Provider-neutral interface | Implemented (3.1) | `providers/`: `ChatProvider` contract, capabilities, normalized errors; Ollama adapter; provider selection. See [Provider-neutral interface](#provider-neutral-interface) |
-| Provider configuration, credentials | Implemented (3.2); automated verification complete (fake credential store); real OS store verification pending | `providers/registry.py` (provider descriptions, selection), `providers/credentials.py` (OS credential store only, D-002), `config/editor.py` (`coder provider use`), secrets rejected in the config file. See [Provider configuration and credentials](#provider-configuration-and-credentials) |
+| Provider configuration, credentials | Implemented (3.2); automated verification complete (fake credential store); real macOS Keychain verified; real Windows and Linux verification pending | `providers/registry.py` (provider descriptions, selection), `providers/credentials.py` (OS credential store only, D-002), `config/editor.py` (`coder provider use`), secrets rejected in the config file. See [Provider configuration and credentials](#provider-configuration-and-credentials) |
 | Streaming and chat cancellation | Done (3.3); verified by automated tests (in-memory HTTP streams) and against a running Ollama server (macOS, Ollama 0.40.18, `qwen2.5-coder:7b`) | `providers/base.py` (`stream_chat`, events), `providers/ollama.py`, `core/ollama_client.py` (`chat_stream`), `ui/app.py` (`stream_answer`). TUI chat only; tool turns and planning do not stream. See [Streaming and cancellation](#streaming-and-cancellation) |
 | Model registry, model selector in UI | Planned (3.4) | |
 | Audit journal | Planned (3.5) | |
@@ -246,10 +246,42 @@ If the store is unavailable, locked, denies access or fails, that error is raise
 
 **Limitations:**
 - No implemented provider uses a key yet; key-using providers are exercised only by test doubles.
-- Real credential stores were not exercised by the automated tests, which use an in-memory fake. On macOS, only backend availability was checked against the real system. A real Keychain round-trip needs the project owner's authorization. Windows Credential Manager and Linux Secret Service have not been tested on real systems.
+- The automated tests use an in-memory fake store. The real macOS Keychain was verified once (see below). Windows Credential Manager and Linux Secret Service have not been tested on real systems.
+- Replacing a key is not atomic. keyring's macOS backend deletes the existing item and then adds the new one; if the add fails, the old key is lost. `save()` reports the replacement but cannot prevent this.
+- Error classification on macOS is coarser than the error types allow. Only macOS error −128 (access denied) on read or save becomes `KeyringLocked` and so `CredentialStoreLocked`. These become a generic `CredentialStoreError`:
+  - −25308 (interaction not allowed, e.g. a locked Keychain where no prompt can be shown) and −25293 (authentication failed) on reads;
+  - every failed delete, including a denial.
+
+  The environment-variable fallback is still refused in all of these cases. This was found by reading keyring 25.7.0's code, not reproduced.
 - Environment variables are weaker than the OS store: depending on the operating system and how CODER AI is started, other processes of the same user (and administrators) may be able to read them.
 - A key revealed to a provider is an ordinary Python string in memory while it is used.
 - Per-request consent for sending data to a cloud provider is not part of 3.2 (ADR-015, 6.0).
+
+<a id="credential-store-verification"></a>**Verification against the real macOS Keychain (2026-12-11).** Authorized by the project owner and run on macOS 27.2.1 (build 26B131), Python 3.12.16, keyring 25.7.0, backend `keyring.backends.macOS.Keyring`, from the logged-in desktop session.
+
+Method:
+- No shipped provider uses a key, so a temporary test-only provider (`zzverifya23d0389`) was registered in memory only.
+- Exactly one item was used: service `coder-ai`, account `zzverifya23d0389:api-key`, with random test values.
+- A two-layer guard, around the backend and around keyring's macOS API functions, refused any other service or account before macOS was called.
+- The run was set to stop if the item already existed, and it did not exist.
+
+Real Keychain results (23 reads, 5 deletes, 3 saves, all on that one account; no permission prompts):
+- `system_backend()` selected `keyring.backends.macOS.Keyring`, and `status()` reported the store available without reading an item.
+- A missing key: `get()` returned `None` and `has()` returned `False`.
+- `save()` reported a new item, and its read-back passed. Reading back compared equal, and `Secret`'s `repr`, `str` and formatting stayed redacted.
+- A second `save()` reported a replacement and returned the new value.
+- The item's metadata (`security find-generic-password` for that exact service and account, without showing the value) was one generic password in the login keychain, not iCloud-synced.
+- Environment fallback: with no item stored, `resolve()` used `CODER_AI_ZZVERIFYA23D0389_API_KEY`. With an item stored, the Keychain value won and the variable was ignored.
+- `delete()` returned `True`, then `get()` returned `None`, then a second `delete()` returned `False`, and `security` found no item.
+- CLI: `coder provider key status`, `key set --stdin`, `provider list` and `key remove --yes` gave the expected exit codes and messages, and wrote no config.
+- Cleanup: the item was confirmed absent afterwards. No other Keychain item was read, listed or changed.
+- Secret-leak audit: the test values and their SHA-256 hashes appeared nowhere in captured output, exception messages or chains, the guard log, the temporary config, `~/Library/Application Support/coder-ai`, `~/Library/Logs/coder-ai`, the scratch files or the repository. No keyring file backend was created.
+
+Simulated, not real macOS failures:
+- Store errors were raised by the guard before macOS was called. `KeyringLocked` and `PermissionError` became `CredentialStoreLocked`, and `KeyringError` and `PasswordSetError` became `CredentialStoreError`, each with no cause chain. The set variable was not used.
+- With keyring hidden, `CredentialStoreUnavailable` was raised and the variable was not used; no Keychain call was made.
+
+Not verified: a locked Keychain, a real permission denial (the deliberate-Deny test was excluded), Windows Credential Manager, and Linux Secret Service.
 
 ## Target system architecture (planned)
 

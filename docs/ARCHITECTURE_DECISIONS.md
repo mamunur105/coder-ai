@@ -28,7 +28,7 @@
 | [ADR-018](#adr-018-repository-git-configuration-is-untrusted) | Repository Git configuration is untrusted | Implemented (Phase 3.0, task 1), 2026-12-02 |
 | [ADR-019](#adr-019-async-streaming-contract-and-cancellation) | Async streaming contract and cancellation | Implemented and verified (Phase 3.3), 2026-12-11 |
 | [D-001](#d-001-non-native-tool-calling-models) | Non-native tool-calling models | **PENDING USER APPROVAL** |
-| [D-002](#d-002-credential-storage) | Credential storage | **Decided** 2026-12-11: OS credential store first, `CODER_AI_<PROVIDER>_API_KEY` as fallback only when no key is stored |
+| [D-002](#d-002-credential-storage) | Credential storage | **Decided** 2026-12-11: OS credential store first, `CODER_AI_<PROVIDER>_API_KEY` as fallback only when no key is stored. Verified on the real macOS Keychain; Windows and Linux pending |
 | [D-003](#d-003-tool-and-data-boundary-for-official-cli-agents) | Tool and data boundary for official CLI agents such as Claude Code | **PROPOSED RESOLUTION** (read-only reviewer); pending final approval |
 | [D-004](#d-004-granularity-of-escalation-permission) | Granularity of escalation permission | **PROPOSED RESOLUTION** (separate approval per escalation); pending final approval |
 | [D-005](#d-005-roadmap-alignment-with-the-cost-aware-priority-sequence) | Roadmap alignment with the cost-aware priority sequence | **PENDING USER APPROVAL** (roadmap order unchanged) |
@@ -265,6 +265,23 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
   - Ollama uses no key and consults neither source.
   - CODER AI removes `CODER_AI_<PROVIDER>_API_KEY` variables from the environments of the child processes it starts (clipboard, hardware probes, `ollama --version`). Git already runs with a minimal environment.
   - Environment variables are weaker than the OS store: depending on the operating system and how CODER AI is started, other processes of the same user (and administrators) may be able to read a process's environment, and shells or service managers may keep the value in history or unit files.
+- **Verification (2026-12-11):** this record's decisions are unchanged.
+  - Real macOS Keychain, authorized by the project owner, on macOS 27.2.1 (build 26B131), Python 3.12.16, keyring 25.7.0, backend `keyring.backends.macOS.Keyring`. One temporary item (`coder-ai` / `zzverifya23d0389:api-key`), deleted afterwards, behind a guard that admitted only that account.
+  - Passed:
+    - availability;
+    - missing key;
+    - save, read-back, replace and delete;
+    - decision 2: the environment variable used only when no key is stored, and the stored key winning over it;
+    - the CLI end to end;
+    - a leak audit for decisions 3 and 4: no value in output, errors, logs or files, and no plain-text or file backend created.
+  - Simulated only: decision 2's rule that store errors (locked, access denied, failing) and an unavailable store block the variable. It was checked with errors raised before macOS was called and with keyring hidden.
+  - Not verified:
+    - Windows Credential Manager and Linux Secret Service on real systems;
+    - a locked Keychain and a real permission denial on macOS.
+  - Known limits of the keyring backend, which leave the decision unchanged:
+    - replacing a key is not atomic (delete, then add);
+    - some macOS failures (−25308 and −25293 on reads, and any failed delete) are reported as a generic store error instead of "locked", while the fallback is still refused.
+  - Details: [Architecture](ARCHITECTURE.md#credential-store-verification).
 - **Date approved:** 2026-12-11
 - **Architectural question:** Where does CODER AI keep credentials that *it* needs, such as API keys for explicitly configured cloud API providers?
 - **Context:** The config file must never contain secrets. Official CLI adapters such as Claude Code need no credential storage in CODER AI, because the CLI keeps its own login (ADR-012, ADR-013). D-002 therefore applies only to API keys for providers the user explicitly configures. With Local Only as the default and no API provider planned before Phase 6, nothing needs this storage yet.

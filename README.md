@@ -725,7 +725,16 @@ tests/                             unittest/pytest test suite
 | Linux | Expected to work; not yet tested. Clipboard needs `wl-copy`, `xclip` or `xsel`, or falls back to the terminal |
 | Windows | Expected to work; not yet tested. Clipboard uses `clip` |
 
-Secure credential storage (`coder provider key`): the code paths are covered by automated tests that replace the OS store with an in-memory fake. On macOS (Apple Silicon) `coder provider key status` was run against the real system and found the Keychain available; saving, reading and deleting a real Keychain entry has not been tested, because no implemented provider uses a key yet. Windows Credential Manager and Linux Secret Service have not been tested on real systems.
+Secure credential storage (`coder provider key`): the code paths are covered by automated tests that replace the OS store with an in-memory fake. It was also verified against the real macOS Keychain on macOS 27.2.1 with Python 3.12.16 and keyring 25.7.0. Because no implemented provider uses a key yet, the check used a temporary test-only provider and one temporary Keychain item, which was deleted afterwards. These passed:
+
+- the store is found and reported as available;
+- a missing key is reported as missing;
+- saving, reading back, replacing and deleting a key;
+- the environment variable is used only when no key is stored, and a stored key wins over it;
+- `coder provider key status`, `key set --stdin`, `provider list` and `key remove --yes`;
+- the key value never appeared in output, errors, logs or files.
+
+That store errors (locked, access denied) block the environment-variable fallback was checked only with simulated errors, not real macOS failures. A locked Keychain and denying access in the macOS prompt were not tested. Windows Credential Manager and Linux Secret Service have not been tested on real systems.
 
 ## Known limitations
 
@@ -734,6 +743,8 @@ Secure credential storage (`coder provider key`): the code paths are covered by 
 - Streaming was checked against a real Ollama server only on macOS with Ollama 0.40.18 and `qwen2.5-coder:7b`, with the terminal UI driven by Textual's headless test driver rather than watched in a terminal window. There, stopping an answer closed the connection and Ollama stopped generating within about 0.1 seconds. Other operating systems, Ollama versions and models have not been tested.
 - An error that Ollama reports in the middle of a streamed answer has not been triggered on a real server; its handling is covered by automated tests only.
 - When an Ollama request fails over HTTP (for example, a model that is not installed), the message shows the generic HTTP error rather than Ollama's own wording. Non-streaming requests behave the same way.
+- Replacing a stored API key is not atomic: the `keyring` package deletes the old entry before adding the new one, so if adding fails, the old key is lost and must be saved again.
+- On macOS, some Keychain failures (a locked Keychain where no prompt can be shown, an authentication failure, or any failed delete, including one you deny) may be reported as a general credential-store error rather than as "locked or denied". The environment variable is still not used in these cases.
 - External supervisors are not implemented yet; the status line always shows "External Supervisor: Not configured".
 - When no native clipboard tool is found, copying relies on the terminal's OSC 52 support, which some terminals block.
 - Tested only with Textual 8.2.8 and Python 3.12.
