@@ -219,11 +219,44 @@ def _error_names(error: BaseException) -> set[str]:
     return {cls.__name__ for cls in type(error).__mro__}
 
 
+# macOS Security framework result codes (OSStatus, documented in Apple's SecBase.h).
+KEYCHAIN_USER_CANCELED = -128  # errSecUserCanceled: access was denied or the prompt cancelled.
+KEYCHAIN_AUTH_FAILED = -25293  # errSecAuthFailed: ambiguous (password, access control, signing).
+KEYCHAIN_ITEM_NOT_FOUND = -25300  # errSecItemNotFound.
+KEYCHAIN_INTERACTION_NOT_ALLOWED = -25308  # errSecInteractionNotAllowed: locked, no UI here.
+_KEYCHAIN_API_MODULE = "keyring.backends.macOS.api"
+
+
+def _keychain_status(error: BaseException) -> int | None:
+    """Return the macOS OSStatus behind a keyring error, or None if there is none.
+
+    keyring's macOS backend raises its own errors ``from`` an ``api.Error`` whose first
+    argument is the OSStatus. Only that integer is read; the error's text is never used.
+    """
+    for candidate in (error, error.__cause__):
+        if candidate is None or type(candidate).__module__ != _KEYCHAIN_API_MODULE:
+            continue
+        status = candidate.args[0] if candidate.args else None
+        if isinstance(status, int) and not isinstance(status, bool):
+            return status
+    return None
+
+
 def _translate(error: Exception, action: str, label: str) -> CredentialStoreError:
-    """Return a credential-free error for a backend failure; the backend's text is dropped."""
+    """Return a credential-free error for a backend failure; the backend's text is dropped.
+
+    Only conditions that clearly mean "locked or denied" become CredentialStoreLocked.
+    Ambiguous failures, such as errSecAuthFailed, stay a generic CredentialStoreError.
+    """
     names = _error_names(error)
     kind = type(error).__name__
-    if "KeyringLocked" in names:
+    status = _keychain_status(error)
+    if status is not None:
+        kind = f"{kind}, OSStatus {status}"
+    if status == KEYCHAIN_INTERACTION_NOT_ALLOWED:
+        return CredentialStoreLocked(f"{label} is locked and cannot ask to be unlocked here. "
+                                     f"Unlock it and try again ({kind}).")
+    if "KeyringLocked" in names or status == KEYCHAIN_USER_CANCELED:
         return CredentialStoreLocked(f"{label} is locked or denied access. Unlock it and try "
                                      f"again ({kind}).")
     if names & {"NoKeyringError", "InitError"}:
@@ -317,20 +350,77 @@ class CredentialStore:
         return self.get(provider) is not None
 
     def save(self, provider: str, secret: Secret) -> bool:
-        """Store or replace the provider's API key; return True if one was replaced."""
+        """Store or replace the provider's API key; return True if one was replaced.
+
+        The key is read back to verify it. If writing or verifying fails, the previous state
+        is put back where possible: the previous key is restored, or a new, unverified entry
+        is removed. The error raised says which happened. This is not atomic: OS stores may
+        replace an entry by deleting it first, so a crash mid-write can still lose the old key.
+        """
         if not isinstance(secret, Secret):
             raise TypeError("save() needs a Secret.")
         _, account = self._account(provider)
-        replaced = self.has(provider)
-        self._call("save", lambda backend: backend.set_password(SERVICE, account, secret.reveal()))
-        if self.get(provider) != secret:
-            raise CredentialStoreError("The API key could not be read back after saving it.")
-        return replaced
+        previous = self.get(provider)  # A failure here propagates before anything changes.
+        failure = self._write(provider, account, secret)
+        if failure is None:
+            return previous is not None
+        outcome = self._restore(provider, account, previous)
+        raise type(failure)(f"{failure} {outcome}")
+
+    def _write(self, provider: str, account: str, secret: Secret) -> CredentialStoreError | None:
+        """Write the key and read it back; return the failure, or None if it is stored."""
+        try:
+            self._call("save", lambda backend: backend.set_password(SERVICE, account,
+                                                                    secret.reveal()))
+            stored = self.get(provider)
+        except CredentialStoreError as error:
+            return error
+        if stored != secret:
+            return CredentialStoreError("The API key could not be read back after saving it.")
+        return None
+
+    def _restore(self, provider: str, account: str, previous: Secret | None) -> str:
+        """Put back the state from before a failed save; return a sentence describing it.
+
+        Never raises CredentialStoreError, so the original failure is what callers see.
+        """
+        try:
+            current = self.get(provider)
+        except CredentialStoreError:
+            return ("Whether the previous API key is still stored could not be checked; check "
+                    "it and save the key again if needed.")
+        if current == previous:
+            return ("The previous API key is unchanged." if previous is not None
+                    else "Nothing was stored.")
+        try:
+            if previous is None:
+                self._call("delete", lambda backend: backend.delete_password(SERVICE, account))
+            else:
+                self._call("save", lambda backend: backend.set_password(SERVICE, account,
+                                                                        previous.reveal()))
+            restored = self.get(provider) == previous
+        except CredentialStoreError:
+            restored = False
+        if previous is None:
+            return ("The unverified entry was removed." if restored else
+                    "An unverified entry may remain; delete it and save the key again.")
+        return ("The previous API key was restored." if restored else
+                "The previous API key could not be restored and may be lost; save it again.")
 
     def delete(self, provider: str) -> bool:
         """Remove the provider's API key; return False if none was stored."""
         _, account = self._account(provider)
         if not self.has(provider):
             return False
-        self._call("delete", lambda backend: backend.delete_password(SERVICE, account))
-        return True
+
+        def remove(backend: Any) -> bool:
+            """Delete the entry; False if it disappeared since it was checked."""
+            try:
+                backend.delete_password(SERVICE, account)
+            except Exception as error:
+                if _keychain_status(error) == KEYCHAIN_ITEM_NOT_FOUND:
+                    return False
+                raise
+            return True
+
+        return self._call("delete", remove)

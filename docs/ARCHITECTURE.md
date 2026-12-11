@@ -247,12 +247,21 @@ If the store is unavailable, locked, denies access or fails, that error is raise
 **Limitations:**
 - No implemented provider uses a key yet; key-using providers are exercised only by test doubles.
 - The automated tests use an in-memory fake store. The real macOS Keychain was verified once (see below). Windows Credential Manager and Linux Secret Service have not been tested on real systems.
-- Replacing a key is not atomic. keyring's macOS backend deletes the existing item and then adds the new one; if the add fails, the old key is lost. `save()` reports the replacement but cannot prevent this.
-- Error classification on macOS is coarser than the error types allow. Only macOS error −128 (access denied) on read or save becomes `KeyringLocked` and so `CredentialStoreLocked`. These become a generic `CredentialStoreError`:
-  - −25308 (interaction not allowed, e.g. a locked Keychain where no prompt can be shown) and −25293 (authentication failed) on reads;
-  - every failed delete, including a denial.
+- Replacing a key is not atomic, and CODER AI does not claim it is. keyring 25.7.0's macOS backend replaces an item by deleting it and then adding the new one (`SecItemDelete`, then `SecItemAdd`); keyring offers no update-in-place call. `save()` therefore works as a recoverable sequence:
+  1. Read the current key first. If that fails, nothing is written.
+  2. Write the new key and read it back; the read-back must compare equal (constant time).
+  3. If writing or reading back fails, read the store again and put the earlier state back: re-save and verify the previous key, or delete an unverified new entry when there was none. If the state is already as before, nothing is written.
+  4. Raise the original error class (for example `CredentialStoreLocked`) with one more sentence: unchanged, restored, removed, could not be checked, or could not be restored and may be lost.
 
-  The environment-variable fallback is still refused in all of these cases. This was found by reading keyring 25.7.0's code, not reproduced.
+  Remaining limits: a crash or kill between the delete and the add still loses the old key, and if the restore itself fails the old key may be lost (the error says so). A true in-place update would need a direct `SecItemUpdate` call, which means bypassing keyring with a custom backend; that changes the D-002 architecture and has not been authorized. Windows (`CredWrite`) and Secret Service (`create_item(..., replace=True)`) overwrite in place according to keyring's code, but neither has been tested on a real system.
+- Error classification on macOS. keyring 25.7.0 raises its own errors `from` an internal `api.Error` whose first argument is the macOS result code (OSStatus, Apple's `SecBase.h`). `_translate` reads only that integer, only from errors of keyring's macOS API module, and never their text:
+  - −128 (`errSecUserCanceled`, a denied or cancelled prompt) → `CredentialStoreLocked`, now also on delete (keyring wraps every failed delete as `PasswordDeleteError`).
+  - −25308 (`errSecInteractionNotAllowed`, a locked Keychain where no prompt can be shown, such as over SSH) → `CredentialStoreLocked`, for read, save and delete.
+  - −25300 (`errSecItemNotFound`) → no key: `get()` returns `None` (keyring already does this), and a `delete()` that finds the item already gone returns `False`.
+  - −25293 (`errSecAuthFailed`) → stays a generic `CredentialStoreError`. It can mean a wrong password, an access-control or code-signing problem, or a damaged keychain, so calling it "locked" would be a guess.
+  - Any other code → generic `CredentialStoreError`. `PermissionError` → `CredentialStoreLocked`, as before.
+
+  Messages name the error class and OSStatus, never the backend text. The environment-variable fallback is refused for every store error. These mappings are tested with simulated errors, including keyring's real macOS backend class with its Security calls replaced; they have not been reproduced on a real locked Keychain or denial. They depend on keyring's `raise ... from` chain; if a later keyring version drops it, the errors fall back to the previous, coarser classification, never to the environment.
 - Environment variables are weaker than the OS store: depending on the operating system and how CODER AI is started, other processes of the same user (and administrators) may be able to read them.
 - A key revealed to a provider is an ordinary Python string in memory while it is used.
 - Per-request consent for sending data to a cloud provider is not part of 3.2 (ADR-015, 6.0).
@@ -281,7 +290,7 @@ Simulated, not real macOS failures:
 - Store errors were raised by the guard before macOS was called. `KeyringLocked` and `PermissionError` became `CredentialStoreLocked`, and `KeyringError` and `PasswordSetError` became `CredentialStoreError`, each with no cause chain. The set variable was not used.
 - With keyring hidden, `CredentialStoreUnavailable` was raised and the variable was not used; no Keychain call was made.
 
-Not verified: a locked Keychain, a real permission denial (the deliberate-Deny test was excluded), Windows Credential Manager, and Linux Secret Service.
+Not verified: a locked Keychain, a real permission denial (the deliberate-Deny test was excluded), Windows Credential Manager, and Linux Secret Service. The later replacement rollback and OSStatus classification (see Limitations above) were added after this run and are covered by automated tests only; the real run was not repeated.
 
 ## Target system architecture (planned)
 

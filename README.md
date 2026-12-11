@@ -734,7 +734,7 @@ Secure credential storage (`coder provider key`): the code paths are covered by 
 - `coder provider key status`, `key set --stdin`, `provider list` and `key remove --yes`;
 - the key value never appeared in output, errors, logs or files.
 
-That store errors (locked, access denied) block the environment-variable fallback was checked only with simulated errors, not real macOS failures. A locked Keychain and denying access in the macOS prompt were not tested. Windows Credential Manager and Linux Secret Service have not been tested on real systems.
+That store errors (locked, access denied) block the environment-variable fallback, how macOS error numbers are classified, and how a failed key replacement restores the previous key were checked only with simulated errors, not real macOS failures. A locked Keychain and denying access in the macOS prompt were not tested. Windows Credential Manager and Linux Secret Service have not been tested on real systems.
 
 ## Known limitations
 
@@ -743,8 +743,8 @@ That store errors (locked, access denied) block the environment-variable fallbac
 - Streaming was checked against a real Ollama server only on macOS with Ollama 0.40.18 and `qwen2.5-coder:7b`, with the terminal UI driven by Textual's headless test driver rather than watched in a terminal window. There, stopping an answer closed the connection and Ollama stopped generating within about 0.1 seconds. Other operating systems, Ollama versions and models have not been tested.
 - An error that Ollama reports in the middle of a streamed answer has not been triggered on a real server; its handling is covered by automated tests only.
 - When an Ollama request fails over HTTP (for example, a model that is not installed), the message shows the generic HTTP error rather than Ollama's own wording. Non-streaming requests behave the same way.
-- Replacing a stored API key is not atomic: the `keyring` package deletes the old entry before adding the new one, so if adding fails, the old key is lost and must be saved again.
-- On macOS, some Keychain failures (a locked Keychain where no prompt can be shown, an authentication failure, or any failed delete, including one you deny) may be reported as a general credential-store error rather than as "locked or denied". The environment variable is still not used in these cases.
+- Replacing a stored API key is not atomic. On macOS the `keyring` package deletes the old entry before adding the new one. CODER AI reads every saved key back, and if saving or reading back fails it puts the previous key back (or removes an unverified new entry) and says which happened. If CODER AI is killed or crashes in the middle of saving, or putting the old key back also fails, the old key can still be lost and must be saved again; the error says so in the second case.
+- On macOS, a locked Keychain that cannot show a prompt (error −25308) and a denied or cancelled prompt (−128) are reported as "locked", for reading, saving and deleting. An authentication failure (−25293) has several possible causes, so it stays a general credential-store error. Messages include the macOS error number, never the key. In every one of these cases the environment variable is not used. This classification is checked with simulated errors only; a real locked Keychain or denial has not been tested.
 - External supervisors are not implemented yet; the status line always shows "External Supervisor: Not configured".
 - When no native clipboard tool is found, copying relies on the terminal's OSC 52 support, which some terminals block.
 - Tested only with Textual 8.2.8 and Python 3.12.

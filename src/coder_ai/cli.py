@@ -399,8 +399,10 @@ def run_provider(action: str | None, args: argparse.Namespace) -> int:
                 return 0
             if not args.yes and not _confirm(f"Delete the stored API key for {spec.name}?"):
                 return 1
-            store.delete(spec.id)
-            print(f"Deleted the API key for {spec.name}.")
+            if store.delete(spec.id):
+                print(f"Deleted the API key for {spec.name}.")
+            else:
+                print(f"No API key is stored for {spec.name}.")
             return 0
     except (ConfigError, UnknownProviderError) as error:
         print(f"Configuration error: {clean(str(error))}", file=sys.stderr)

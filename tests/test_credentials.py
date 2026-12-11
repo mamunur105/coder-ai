@@ -839,6 +839,15 @@ class ProviderCliTests(KeyProviderTestCase):
         self.assertIn("Deleted the API key for Example", text)
         self.assertFalse(self.store.has("example"))
 
+    def test_remove_key_that_vanished(self) -> None:
+        """If the key disappears between the check and the deletion, removal says so."""
+        self.store.save("example", Secret(SECRET))
+        with mock.patch.object(self.store, "delete", return_value=False):
+            code, text, _ = self.run_cli("provider", "key", "remove", "example", "--yes")
+        self.assertEqual(code, 0)
+        self.assertIn("No API key is stored for Example.", text)
+        self.assertNotIn("Deleted", text)
+
     def test_status(self) -> None:
         """Status reports the store and which keys exist, never the keys."""
         self.store.save("example", Secret(SECRET))
@@ -992,6 +1001,353 @@ class ProviderCommandUITests(ContextUITestCase):
         self.assertIn("Provider: Example (example), cloud", text)
         self.assertIn("OS credential store, or CODER_AI_EXAMPLE_API_KEY if none is stored", text)
         self.assertNotIn(SECRET, text)
+
+
+class ScriptedBackend(FakeBackend):
+    """A fake backend whose numbered calls can fail, and that can replace like macOS does.
+
+    keyring's macOS backend replaces an entry by deleting it and then adding the new one;
+    with delete_first=True a failing write therefore loses the old entry, as it would there.
+    """
+
+    def __init__(self, fail_at: dict | None = None, delete_first: bool = True,
+                 store_instead: str | None = None) -> None:
+        """fail_at maps (call name, 1-based call number) to the exception that call raises."""
+        super().__init__()
+        self.fail_at = dict(fail_at or {})
+        self.delete_first = delete_first
+        self.store_instead = store_instead
+        self.counts: dict[str, int] = {}
+
+    def _check(self, name: str, service: str, account: str) -> None:
+        """Record a call and raise the failure planned for this call, if any."""
+        self.calls.append((name, service, account))
+        self.counts[name] = self.counts.get(name, 0) + 1
+        failure = self.fail_at.get((name, self.counts[name]))
+        if failure is not None:
+            raise failure
+
+    def set_password(self, service: str, account: str, value: str) -> None:
+        """Delete any old value first (like macOS), then store the value or a wrong one."""
+        if self.delete_first:
+            self.entries.pop((service, account), None)
+        self._check("set", service, account)
+        stored = value if self.store_instead is None else self.store_instead
+        self.store_instead = None  # Only the first write is corrupted.
+        self.entries[(service, account)] = stored
+
+
+def keychain_error(wrapper: type[Exception], status: int) -> Exception:
+    """Return an error shaped like keyring's macOS errors: a wrapper raised from api.Error."""
+    api_error = type("Error", (Exception,), {"__module__": "keyring.backends.macOS.api",
+                                             "__doc__": "Shaped like keyring's api.Error."})
+    error = wrapper(f"Can't use keychain: ({status}, 'Unknown Error {SECRET}')")
+    error.__cause__ = api_error(status, f"Unknown Error {SECRET}")
+    return error
+
+
+class KeyringError(Exception):
+    """Named like keyring.errors.KeyringError."""
+
+
+class PasswordSetError(KeyringError):
+    """Named like keyring.errors.PasswordSetError."""
+
+
+class PasswordDeleteError(KeyringError):
+    """Named like keyring.errors.PasswordDeleteError."""
+
+
+class StoreErrorAssertions(KeyProviderTestCase):
+    """Shared checks for store errors."""
+
+    def assertClean(self, error: BaseException) -> None:
+        """The error has no chained backend exception and never shows a credential."""
+        self.assertIsNone(error.__cause__)
+        self.assertIsNone(error.__context__)
+        self.assertNoSecret(str(error), repr(error), "".join(traceback.format_exception(error)))
+
+    def stored(self, store_backend: FakeBackend) -> str | None:
+        """Return the raw value the fake holds for 'example'."""
+        return store_backend.entries.get((SERVICE, "example:api-key"))
+
+
+class ReplacementTests(StoreErrorAssertions):
+    """save() verifies the key and puts the previous state back when it cannot finish."""
+
+    def store_with(self, backend: ScriptedBackend, previous: str | None = OTHER_SECRET):
+        """Return a store over backend, holding previous for 'example' if given."""
+        if previous is not None:
+            backend.entries[(SERVICE, "example:api-key")] = previous
+        return CredentialStore(backend, "Fake Keychain")
+
+    def test_first_save_and_replacement_succeed(self) -> None:
+        """First save returns False, replacement True; each write is read back."""
+        backend = ScriptedBackend()
+        store = self.store_with(backend, previous=None)
+        self.assertFalse(store.save("example", Secret(SECRET)))
+        self.assertEqual([call[0] for call in backend.calls], ["get", "set", "get"])
+        self.assertTrue(store.save("example", Secret(OTHER_SECRET)))
+        self.assertEqual(self.stored(backend), OTHER_SECRET)
+
+    def test_failed_write_restores_the_previous_key(self) -> None:
+        """A write that deleted the old key and then failed puts the old key back."""
+        for failure, expected in ((RuntimeError(f"add {SECRET}"), CredentialStoreError),
+                                  (KeyringLocked(f"add {SECRET}"), CredentialStoreLocked),
+                                  (PermissionError(f"add {SECRET}"), CredentialStoreLocked)):
+            with self.subTest(failure=type(failure).__name__):
+                backend = ScriptedBackend({("set", 1): failure})
+                store = self.store_with(backend)
+                with self.assertRaises(expected) as caught:
+                    store.save("example", Secret(SECRET))
+                self.assertIs(type(caught.exception), expected)
+                self.assertIn("Could not save" if expected is CredentialStoreError else "Fake",
+                              str(caught.exception))
+                self.assertIn("The previous API key was restored.", str(caught.exception))
+                self.assertEqual(self.stored(backend), OTHER_SECRET)
+                self.assertClean(caught.exception)
+
+    def test_failed_write_that_kept_the_old_key(self) -> None:
+        """A backend that fails without deleting leaves the old key alone; nothing is rewritten."""
+        backend = ScriptedBackend({("set", 1): RuntimeError("x")}, delete_first=False)
+        store = self.store_with(backend)
+        with self.assertRaisesRegex(CredentialStoreError,
+                                    "previous API key is unchanged") as caught:
+            store.save("example", Secret(SECRET))
+        self.assertEqual(backend.counts["set"], 1)
+        self.assertEqual(self.stored(backend), OTHER_SECRET)
+        self.assertClean(caught.exception)
+
+    def test_failed_first_write_stores_nothing(self) -> None:
+        """Without a previous key, a failed write leaves the store empty."""
+        backend = ScriptedBackend({("set", 1): RuntimeError("x")})
+        store = self.store_with(backend, previous=None)
+        with self.assertRaisesRegex(CredentialStoreError, "Nothing was stored") as caught:
+            store.save("example", Secret(SECRET))
+        self.assertIsNone(self.stored(backend))
+        self.assertNotIn("delete", backend.counts)
+        self.assertClean(caught.exception)
+
+    def test_failed_read_back_restores_the_previous_key(self) -> None:
+        """If the new key cannot be read back, the previous key is put back and verified."""
+        backend = ScriptedBackend({("get", 2): KeyringError(f"read {SECRET}")})
+        store = self.store_with(backend)
+        with self.assertRaisesRegex(CredentialStoreError,
+                                    "previous API key was restored") as caught:
+            store.save("example", Secret(SECRET))
+        self.assertIn("Could not read", str(caught.exception))
+        self.assertEqual(self.stored(backend), OTHER_SECRET)
+        self.assertClean(caught.exception)
+
+    def test_wrong_value_read_back(self) -> None:
+        """A different value read back is not trusted: the old key returns, or the entry goes."""
+        backend = ScriptedBackend(store_instead="sk-garbled")
+        store = self.store_with(backend)
+        with self.assertRaisesRegex(CredentialStoreError,
+                                    "read back.*previous API key was restored"):
+            store.save("example", Secret(SECRET))
+        self.assertEqual(self.stored(backend), OTHER_SECRET)
+
+        backend = ScriptedBackend(store_instead="sk-garbled")
+        store = self.store_with(backend, previous=None)
+        with self.assertRaisesRegex(CredentialStoreError, "unverified entry was removed") as caught:
+            store.save("example", Secret(SECRET))
+        self.assertIsNone(self.stored(backend))
+        self.assertEqual(backend.entries, {})  # Nothing orphaned or duplicated.
+        self.assertClean(caught.exception)
+
+    def test_rollback_failures_are_reported(self) -> None:
+        """When putting the old state back fails, the error says the key may be lost."""
+        cases = (
+            ("restore write fails", {("set", 1): RuntimeError("a"), ("set", 2): RuntimeError("b")},
+             OTHER_SECRET, "could not be restored and may be lost"),
+            ("state cannot be checked", {("set", 1): RuntimeError("a"),
+                                         ("get", 2): RuntimeError("b")},
+             OTHER_SECRET, "could not be checked"),
+            ("cleanup fails", {("delete", 1): RuntimeError("b")}, None,
+             "An unverified entry may remain"),
+        )
+        for name, fail_at, previous, text in cases:
+            with self.subTest(case=name):
+                backend = ScriptedBackend(fail_at, store_instead="sk-garbled"
+                                          if previous is None else None)
+                store = self.store_with(backend, previous)
+                with self.assertRaises(CredentialStoreError) as caught:
+                    store.save("example", Secret(SECRET))
+                self.assertIn(text, str(caught.exception))
+                self.assertClean(caught.exception)
+
+    def test_failure_before_writing_changes_nothing(self) -> None:
+        """If the current key cannot be read first, nothing is written."""
+        backend = ScriptedBackend({("get", 1): KeyringLocked("x")})
+        store = self.store_with(backend)
+        with self.assertRaises(CredentialStoreLocked):
+            store.save("example", Secret(SECRET))
+        self.assertNotIn("set", backend.counts)
+        self.assertEqual(self.stored(backend), OTHER_SECRET)
+
+    def test_cli_reports_the_outcome_without_the_key(self) -> None:
+        """`coder provider key set` exits 1 and says the previous key was restored."""
+        backend = ScriptedBackend({("set", 1): RuntimeError(f"add {SECRET}")})
+        store = self.store_with(backend)
+        output, errors = io.StringIO(), io.StringIO()
+        fake_stdin = io.StringIO(SECRET)
+        with mock.patch.object(credentials_module, "CredentialStore", return_value=store), \
+                mock.patch.object(sys, "stdin", fake_stdin), redirect_stdout(output), \
+                redirect_stderr(errors):
+            code = main(["provider", "key", "set", "example", "--stdin"])
+        self.assertEqual(code, 1)
+        self.assertIn("Secure credential storage error: Could not save", errors.getvalue())
+        self.assertIn("The previous API key was restored.", errors.getvalue())
+        self.assertNoSecret(output.getvalue(), errors.getvalue())
+        self.assertEqual(self.stored(backend), OTHER_SECRET)
+
+
+class KeychainErrorClassificationTests(StoreErrorAssertions):
+    """macOS Keychain result codes, simulated with errors shaped like keyring 25.7.0's."""
+
+    def operations(self, store: CredentialStore):
+        """Return (name, action) pairs for read, write and delete."""
+        return (("read", lambda: store.get("example")),
+                ("write", lambda: store.save("example", Secret(SECRET))),
+                ("delete", lambda: store.delete("example")))
+
+    def backend_failing(self, operation: str, error: Exception) -> FakeBackend:
+        """Return a backend holding a key whose given operation raises error."""
+        name = {"read": "get", "write": "set", "delete": "delete"}[operation]
+        backend = FakeBackend(fail=error, fail_on=(name,))
+        backend.entries[(SERVICE, "example:api-key")] = OTHER_SECRET
+        return backend
+
+    def test_status_codes_per_operation(self) -> None:
+        """-128 and -25308 mean locked; -25293 and unknown codes stay generic; text is dropped."""
+        wrappers = {"read": KeyringError, "write": PasswordSetError, "delete": PasswordDeleteError}
+        cases = ((-128, CredentialStoreLocked, "locked or denied access"),
+                 (-25308, CredentialStoreLocked, "cannot ask to be unlocked"),
+                 (-25293, CredentialStoreError, "Could not"),
+                 (-67030, CredentialStoreError, "Could not"),
+                 (-99999, CredentialStoreError, "Could not"))
+        for status, expected, text in cases:
+            for operation, wrapper in wrappers.items():
+                with self.subTest(status=status, operation=operation):
+                    backend = self.backend_failing(operation, keychain_error(wrapper, status))
+                    store = CredentialStore(backend, "Fake Keychain")
+                    action = dict(self.operations(store))[operation]
+                    with self.assertRaises(expected) as caught:
+                        action()
+                    self.assertIs(type(caught.exception), expected)
+                    self.assertIn(text, str(caught.exception))
+                    self.assertIn(f"OSStatus {status}", str(caught.exception))
+                    self.assertClean(caught.exception)
+                    self.assertEqual(self.stored(backend), OTHER_SECRET)
+
+    def test_item_not_found(self) -> None:
+        """-25300 means no key: reading gives None (as keyring does); deleting returns False."""
+        backend = FakeBackend()
+        self.assertIsNone(CredentialStore(backend, "F").get("example"))
+        backend = self.backend_failing("delete", keychain_error(PasswordDeleteError, -25300))
+        self.assertFalse(CredentialStore(backend, "F").delete("example"))
+
+    def test_permission_errors_per_operation(self) -> None:
+        """PermissionError in read, write or delete is reported as locked/denied."""
+        for operation in ("read", "write", "delete"):
+            with self.subTest(operation=operation):
+                backend = self.backend_failing(operation, PermissionError(f"no {SECRET}"))
+                store = CredentialStore(backend, "Fake Keychain")
+                with self.assertRaisesRegex(CredentialStoreLocked, "Permission denied") as caught:
+                    dict(self.operations(store))[operation]()
+                self.assertClean(caught.exception)
+                self.assertEqual(self.stored(backend), OTHER_SECRET)
+
+    def test_no_environment_fallback_after_any_read_failure(self) -> None:
+        """Every simulated read failure propagates; the variable is never used."""
+        environ = {"CODER_AI_EXAMPLE_API_KEY": SECRET}
+        for error in (keychain_error(KeyringLocked, -128), keychain_error(KeyringError, -25308),
+                      keychain_error(KeyringError, -25293), keychain_error(KeyringError, -99999),
+                      PermissionError("x")):
+            with self.subTest(error=str(error.__cause__ or error)[:12]):
+                store = CredentialStore(FakeBackend(fail=error), "Fake Keychain")
+                with self.assertRaises(CredentialStoreError) as caught:
+                    store.resolve("example", environ)
+                self.assertClean(caught.exception)
+                with self.assertRaises(CredentialStoreError):
+                    create_provider(Settings(provider="example"), store, environ)
+        self.assertEqual(self.received, [])
+
+    def test_status_is_read_only_from_macos_errors(self) -> None:
+        """Only an integer first argument of keyring's macOS api errors counts as a status."""
+        status = credentials_module._keychain_status
+        self.assertEqual(status(keychain_error(KeyringError, -25308)), -25308)
+        self.assertIsNone(status(RuntimeError(-25308)))
+        other = KeyringError("x")
+        other.__cause__ = OSError(-25308, "not from the macOS backend")
+        self.assertIsNone(status(other))
+        shaped = type("Error", (Exception,), {"__module__": "keyring.backends.macOS.api"})
+        self.assertIsNone(status(shaped("-25308")))
+        self.assertIsNone(status(shaped(True)))
+
+
+@unittest.skipUnless(sys.platform == "darwin"
+                     and __import__("importlib").util.find_spec("keyring"),
+                     "needs keyring's macOS backend module")
+class RealMacOSBackendWrapperTests(StoreErrorAssertions):
+    """keyring's real macOS Keyring class, with every Security call replaced by a fake.
+
+    The three api functions are always patched together, so the real Keychain is never
+    reached: this checks keyring's own error wrapping, not the OS.
+    """
+
+    def run_with(self, find=None, add=None, delete=None):
+        """Patch keyring's macOS api calls and return a store over the real backend class."""
+        from keyring.backends import macOS
+        from keyring.backends.macOS import api
+
+        def refuse(*args, **kwargs):
+            """Fail loudly if an unplanned Security call happens."""
+            raise AssertionError("unexpected Keychain call")
+
+        patcher = mock.patch.multiple(api, find_generic_password=find or refuse,
+                                      set_generic_password=add or refuse,
+                                      delete_generic_password=delete or refuse)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return CredentialStore(macOS.Keyring(), "macOS Keychain"), api
+
+    def raising(self, status: int):
+        """Return a fake api call that fails with the given OSStatus, as the real one does."""
+        from keyring.backends.macOS import api
+
+        def call(*args, **kwargs):
+            """Raise api.Error for status, through keyring's own status mapping."""
+            api.Error.raise_for_status(status)
+
+        return call
+
+    def test_real_wrapping_is_classified(self) -> None:
+        """Real keyring wrapping of each status, for read and delete."""
+        cases = ((-128, CredentialStoreLocked), (-25308, CredentialStoreLocked),
+                 (-25293, CredentialStoreError), (-99999, CredentialStoreError))
+        for status, expected in cases:
+            with self.subTest(status=status, operation="read"):
+                store, _ = self.run_with(find=self.raising(status))
+                with self.assertRaises(expected) as caught:
+                    store.get("example")
+                self.assertIs(type(caught.exception), expected)
+                self.assertIn(f"OSStatus {status}", str(caught.exception))
+                self.assertClean(caught.exception)
+            with self.subTest(status=status, operation="delete"):
+                store, _ = self.run_with(find=lambda *a: OTHER_SECRET, delete=self.raising(status))
+                with self.assertRaises(expected) as caught:
+                    store.delete("example")
+                self.assertIs(type(caught.exception), expected)
+                self.assertClean(caught.exception)
+
+    def test_real_not_found(self) -> None:
+        """-25300 reads as no key, and a key that vanished before deletion returns False."""
+        store, _ = self.run_with(find=self.raising(-25300))
+        self.assertIsNone(store.get("example"))
+        store, _ = self.run_with(find=lambda *a: OTHER_SECRET, delete=self.raising(-25300))
+        self.assertFalse(store.delete("example"))
 
 
 if __name__ == "__main__":

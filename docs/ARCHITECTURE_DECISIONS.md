@@ -281,6 +281,10 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
   - Known limits of the keyring backend, which leave the decision unchanged:
     - replacing a key is not atomic (delete, then add);
     - some macOS failures (−25308 and −25293 on reads, and any failed delete) are reported as a generic store error instead of "locked", while the fallback is still refused.
+  - Hardening (2026-12-11, automated tests only, decisions unchanged):
+    - a failed save or read-back now puts the previous key back, or removes an unverified new entry, and the error says which; replacement is still not atomic, and a crash mid-save can still lose the old key;
+    - macOS −25308 and −128 are now `CredentialStoreLocked` for read, save and delete; −25293 and unknown codes stay generic on purpose; a vanished item on delete reports "none stored";
+    - no store error, however classified, uses the environment variable.
   - Details: [Architecture](ARCHITECTURE.md#credential-store-verification).
 - **Date approved:** 2026-12-11
 - **Architectural question:** Where does CODER AI keep credentials that *it* needs, such as API keys for explicitly configured cloud API providers?
