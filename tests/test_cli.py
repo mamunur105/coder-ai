@@ -31,6 +31,7 @@ from coder_ai.hardware.models import (
     RuntimeInfo,
     StorageInfo,
 )
+from coder_ai.providers.ollama import OllamaProvider
 from coder_ai.models.schema import (
     STATE_READY,
     STATE_STOPPED,
@@ -151,7 +152,8 @@ class ModelsCommandTests(unittest.TestCase):
 
     def test_models_list_shows_table_only(self) -> None:
         """List models without the status summary."""
-        code, out = self.run_models("list")
+        with mock.patch("coder_ai.core.ollama_client.OllamaClient", fake_client()):
+            code, out = self.run_models("list")
         self.assertEqual(code, 0)
         self.assertIn("1 model(s) available through http://localhost:11434", out)
         self.assertNotIn("Ollama service", out)
@@ -330,6 +332,9 @@ class ArgumentTests(unittest.TestCase):
                        return_value=ContextSettings(max_tokens=8192)),
             mock.patch("coder_ai.ui.app.CoderApp") as app_class,
         ):
+            # The launcher checks that the model is local before starting the app.
+            app_class.return_value.provider = OllamaProvider(
+                fake_client(models=("llama3:8b",)).return_value)
             code, _, _ = run_cli()
         self.assertEqual(code, 0)
         app_class.assert_called_once_with(settings, tools=mock.ANY, context=mock.ANY)

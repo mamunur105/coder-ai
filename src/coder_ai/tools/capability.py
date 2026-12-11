@@ -14,7 +14,7 @@ from coder_ai.tools.validation import (
     ValidationResult,
     validate_tool_calling,
 )
-from coder_ai.tools.validation_store import ValidationRecord, ValidationStore
+from coder_ai.tools.validation_store import LEGACY_PROVIDER_ID, ValidationRecord, ValidationStore
 
 CAP_VERIFIED = VERIFIED
 CAP_TEXT_ONLY = TEXT_ONLY
@@ -76,18 +76,24 @@ class CapabilityGate:
         self.store = store or ValidationStore()
         self.validator = validator
 
-    def known(self, model: str, digest: str | None) -> Capability | None:
-        """Return a stored result for this model build, or None if it must be tested."""
-        record = self.store.current(model, digest)
+    def known(self, model: str, digest: str | None,
+              provider_id: str = LEGACY_PROVIDER_ID) -> Capability | None:
+        """Return a stored result for this provider's exact model build, or None if untested.
+
+        A result for another provider, model or build never applies (ADR-004, ADR-020).
+        """
+        record = self.store.current(model, digest, provider_id)
         return Capability.from_record(record) if record else None
 
     def verify(self, provider: ChatProvider, model: str, digest: str | None,
                ollama_version: str | None = None) -> Capability:
-        """Run the structured tool-call test and save the result for this build."""
+        """Run the structured tool-call test and save the result for this provider's build."""
         result = self.validator(provider, model)
         if digest and result.status != CAP_UNSUPPORTED:
             try:
-                return Capability.from_record(self.store.save(result, digest, ollama_version))
+                provider_id = as_provider(provider).info.id
+                return Capability.from_record(self.store.save(result, digest, ollama_version,
+                                                              provider_id))
             except OSError as error:
                 # A failed save must never break verification; the result is just not kept.
                 return Capability(model, result.status, SOURCE_RUNTIME,

@@ -77,6 +77,10 @@ class FakeOllama:
         """Report the model's trained maximum context, if set."""
         return {"model_info": {"llama.context_length": self.model_max}} if self.model_max else {}
 
+    def tags(self) -> dict:
+        """List the model as a local, installed model, as Ollama's /api/tags does."""
+        return {"models": [{"name": self.model, "digest": "sha256:context"}]}
+
     def chat_once(self, messages, tools=None, options=None, timeout=180.0, model=None,
                   keep_alive=None) -> dict:
         """Record the messages and return the next reply."""

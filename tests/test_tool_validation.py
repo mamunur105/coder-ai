@@ -183,7 +183,7 @@ class ValidationStoreTests(unittest.TestCase):
         """Ignore results from an older validation protocol."""
         self.save()
         data = json.loads(self.path.read_text())
-        data["models"]["m:1"]["protocol"] = 1
+        data["providers"]["ollama"]["m:1"]["protocol"] = 1
         self.path.write_text(json.dumps(data))
         self.assertIsNone(self.store.current("m:1", "sha256:a"))
 
@@ -200,7 +200,7 @@ class ValidationStoreTests(unittest.TestCase):
     def test_only_necessary_fields_are_stored(self) -> None:
         """Store identity, status, reason, time, protocol and Ollama version only."""
         self.save()
-        entry = json.loads(self.path.read_text())["models"]["m:1"]
+        entry = json.loads(self.path.read_text())["providers"]["ollama"]["m:1"]
         self.assertEqual(set(entry), {"model", "digest", "status", "reason", "validated_at",
                                       "protocol", "ollama_version"})
 

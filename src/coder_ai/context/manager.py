@@ -61,7 +61,7 @@ class ContextManager:
         self.session = Session.start(self.project_id or "no-project")
         self._dirty = False
         self._lock = threading.RLock()
-        self._model_max: dict[str, int | None] = {}
+        self._model_max: dict[tuple[str, str], int | None] = {}
 
     @classmethod
     def for_folder(cls, folder: Path, store: ContextStore | None = None,
@@ -200,11 +200,16 @@ class ContextManager:
     # Prompt building -------------------------------------------------------------------
 
     def window(self, provider: Any, model: str) -> ContextWindow:
-        """Return the usable context window for a model, asking the provider read-only."""
+        """Return the usable context window for a model, asking the provider read-only.
+
+        The model's maximum is cached per (provider id, model id), so a model of the same name
+        from another provider is asked separately.
+        """
         provider = as_provider(provider)
-        if model not in self._model_max:
-            self._model_max[model] = model_max_context(provider, model)
-        window = resolve_window(runtime_context(provider, model), self._model_max[model],
+        key = (provider.info.id, model)
+        if key not in self._model_max:
+            self._model_max[key] = model_max_context(provider, model)
+        window = resolve_window(runtime_context(provider, model), self._model_max[key],
                                 self.settings, provider.info.name)
         self.last_window = window
         return window

@@ -42,6 +42,7 @@ These version-controlled documents are the source of truth for the project. Read
 - `coder models`: detects the Ollama CLI and service and lists installed models with their metadata, with `--json` output
 - `coder models compatibility` / `coder models recommend`: rates installed models against the detected hardware and recommends the most suitable one (read-only)
 - `coder models test-tools`: tests whether installed models make genuine structured tool calls; `coder models recommend --tools` recommends a model that passed
+- Model selection: `coder models list`, `coder models show NAME` and `coder models use NAME` list the active provider's models with their availability, location and capabilities (each with its evidence) and change the configured model after confirmation; `/model` does the same in the terminal for the current session only. Remote (Ollama Cloud) models are refused
 - Project context: CODER AI scans the project folder read-only, detects its type, languages, frameworks and layout, and adds the most relevant files to each request (`coder context`, `/project`)
 - Conversation memory per project: earlier messages, the active task, requirements, decisions and open items are saved locally and resumed next time (`/session`, `/new`, `/clear`)
 - Context budget: requests are fitted to the model's real context window, and the UI says what did not fit
@@ -53,7 +54,6 @@ These version-controlled documents are the source of truth for the project. Read
 
 The detailed, phased plan is in [docs/ROADMAP.md](docs/ROADMAP.md). In summary:
 
-- Model selector and live provider status in the UI
 - Project-aware agents that carry out approved plans: coding, testing and review
 - Safety layer: project-only file access, approval before writes, deletions and risky commands
 - Optional external providers through explicit configuration, including the official Claude Code CLI with your own login
@@ -94,7 +94,9 @@ coder setup      # guided setup: choose, download (with consent), verify and act
 coder doctor     # diagnose Python, config, Ollama connectivity and models
 coder hardware   # show this computer's hardware profile (add --json for JSON)
 coder models     # show Ollama's status and installed models
-coder models list [--json]   # list installed models only, or as JSON
+coder models list [--json]   # list the provider's models (availability, location, tool test), or the inventory as JSON
+coder models show NAME [--json]  # one model's capabilities, each with its evidence
+coder models use NAME [--yes]    # make NAME the configured model (asks first)
 coder models compatibility [--json]   # rate installed models for this hardware
 coder models recommend [--json]       # show the most suitable installed model
 coder models recommend --tools       # best model for project tools (tested ones only)
@@ -200,6 +202,16 @@ coder provider key status           # check whether secure credential storage is
 ```
 
 In the terminal UI, `/provider` shows the active provider; changes are made with `coder provider` and take effect the next time CODER AI starts.
+
+### Models
+
+`coder models list` shows the models of the active provider only, with their availability (`available`, `not installed` or `unknown`), location (`local`, `remote (refused)` or `unknown`) and the tool-call test state for that exact build. `coder models show NAME` adds the capability profile: each capability is `supported`, `unsupported` or `unknown`, together with its evidence (`provider_api`, `verified_test`, `provider_metadata` or `none`). Metadata can only restrict; it never enables tools, and unknown never counts as supported.
+
+`coder models use NAME` writes the model to the config file after confirmation (`--yes` skips the question). It accepts only a model the provider lists and does not report as remote, and does not test it; `coder setup` remains the full verification workflow. If `CODER_AI_MODEL` is set, it still overrides the file, and the command says so.
+
+In the terminal UI, `/model` lists the models and the session model's capabilities, and `/model NAME` switches **this session only** after a Yes/No question (No is the default); the config file is not changed. A switch is refused while an answer, a tool turn or planning is running. The conversation is kept, the context window is recomputed, and project tools stay off until the new model's exact build has passed the tool-call test. Switching provider in the terminal UI is not supported.
+
+**Remote models are refused.** There is no consent mechanism yet for sending data to an external service ([ADR-015](docs/ARCHITECTURE_DECISIONS.md#adr-015-explicit-consent-for-external-data-transfer)), so CODER AI refuses an Ollama Cloud model, one Ollama reports with `remote_host`/`remote_model`, at startup (from the config file or `CODER_AI_MODEL`, exit code 2), before every model request, and when selecting a model. If Ollama cannot be asked whether a model is local, the request is not sent. Design: [ADR-020](docs/ADR-020-model-identity-registry-and-capability-profiles.md).
 
 - **Ollama** is the default and needs no API key. The key commands refuse it and never touch the credential store for it. No cloud provider is implemented yet (roadmap phase 6), so today no provider uses a stored key.
 - **Choosing a provider** only happens when you run `coder provider use`, edit `provider` in the config file, or set `CODER_AI_PROVIDER` (which overrides the file for that environment). CODER AI never switches provider by itself and never falls back to a paid API. If the active provider needs a key and none is stored, `coder` and `coder plan` stop with an error that says how to add one.
@@ -652,9 +664,11 @@ src/coder_ai/
 ├── ui/app.py                      Textual terminal application (CoderApp)
 ├── providers/                     Provider-neutral interface (Ollama is the first adapter)
 │   ├── base.py                    ChatProvider contract, capabilities, normalized errors
+│   ├── models.py                  Model identity, descriptors and capability profiles (ADR-020)
 │   ├── ollama.py                  Ollama adapter: wire formats, tool calls, error mapping
 │   ├── registry.py                Provider descriptions and selection from settings (no network access)
 │   └── credentials.py             Provider API keys in the OS credential store only
+├── model_registry.py              Model discovery, eligibility and the remote-model guard (Core)
 ├── core/ollama_client.py          Low-level client for the Ollama HTTP API
 ├── config/settings.py             Settings, config file (secrets rejected) and platform directories
 ├── config/editor.py               Validated, atomic config file changes (model, provider)
@@ -696,7 +710,7 @@ src/coder_ai/
 │   ├── session.py                 Tool-call loop through the provider (structured calls only)
 │   ├── capability.py              Capability gate
 │   ├── validation.py              Structured tool-call test (protocol 2)
-│   ├── validation_store.py        Saved results per model build
+│   ├── validation_store.py        Saved results per provider and model build (schema version 2)
 │   ├── readiness.py               Hardware fit plus tool-test results per model
 │   ├── workspace.py               Project boundary, ignored and sensitive files
 │   ├── safe_git.py                Hardened, bounded read-only Git runner (untrusted repositories)
@@ -763,7 +777,8 @@ That store errors (locked, access denied) block the environment-variable fallbac
 - Tested against Ollama 0.40.18 on macOS. Older versions may omit fields such as capabilities, which are then shown as unknown.
 - "Max context" is the model's trained maximum reported by Ollama, not the context size Ollama uses at runtime.
 - Models are inspected one at a time (up to 10 seconds each), so very large inventories on slow servers can take a while.
-- Cloud models are identified by Ollama's `remote_*` fields or, failing that, by a `-cloud`/`:cloud` name suffix.
+- Cloud models are identified by Ollama's `remote_*` fields or, failing that, by a `-cloud`/`:cloud` name suffix. Refusing a remote model for chat (`coder`, `/model`, `coder models use`) relies on the `remote_*` fields only, never on the name.
+- The model registry, `coder models list/show/use` and `/model` were checked against a real Ollama server (macOS, Ollama 0.40.18, `qwen2.5-coder:7b`), but not live-tested: actual multi-model switching (only one local model was installed), real cloud-model refusal (covered by tests with recorded metadata), and an interactive check in a real terminal window.
 - Ollama running in a container or as another user is reported as running but with no CLI found.
 
 ### Compatibility estimation caveats

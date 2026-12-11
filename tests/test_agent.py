@@ -111,6 +111,10 @@ class PlanningOllama:
         """Report no metadata."""
         return {}
 
+    def tags(self) -> dict:
+        """List the model as a local, installed model, as Ollama's /api/tags does."""
+        return {"models": [{"name": self.model, "digest": "sha256:planning"}]}
+
     def chat_once(self, messages, tools=None, options=None, timeout=180.0, model=None,
                   keep_alive=None, format=None) -> dict:
         """Record the request and return the next reply."""

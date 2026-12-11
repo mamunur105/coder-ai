@@ -7,6 +7,7 @@ management (detection, downloads, setup) uses OllamaClient directly and is not p
 provider interface.
 """
 
+import dataclasses
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
@@ -33,6 +34,15 @@ from coder_ai.providers.base import (
     Usage,
 )
 from coder_ai.models.report import clean
+from coder_ai.providers.models import (
+    CHAT,
+    NATIVE_TOOL_CALLING,
+    THINKING,
+    VISION,
+    Availability,
+    ModelDescriptor,
+    ModelRef,
+)
 from coder_ai.tools.schema import ToolCall, ToolSpec
 
 PROVIDER_ID = "ollama"
@@ -40,6 +50,83 @@ PROVIDER_NAME = "Ollama"
 CAPABILITIES = ProviderCapabilities(chat=True, structured_output=True, native_tool_calling=True,
                                     streaming=True, model_listing=True, model_identity=True,
                                     context_window_info=True)
+
+
+# Ollama's capability names mapped to neutral ones; others (embedding, insert) are not used.
+REPORTED_CAPABILITIES = {"completion": CHAT, "tools": NATIVE_TOOL_CALLING, "vision": VISION,
+                         "thinking": THINKING}
+
+
+def normalize_model_id(model: str) -> str:
+    """Return Ollama's canonical name: an untagged name means the ':latest' tag."""
+    name = model.strip()
+    return name if not name or ":" in name.rsplit("/", 1)[-1] else f"{name}:latest"
+
+
+def _reports_remote(data: object) -> bool:
+    """Return True if an Ollama record carries the fields Ollama sets for cloud models."""
+    return isinstance(data, dict) and any(
+        isinstance(data.get(key), str) and data[key].strip()
+        for key in ("remote_host", "remote_model"))
+
+
+def show_context_length(show: dict[str, Any] | None) -> int | None:
+    """Return the trained maximum context from an /api/show reply, if reported.
+
+    The one rule for Ollama's model maximum, used by max_context() and by descriptors, so
+    the "Max context" shown and the context window always agree.
+    """
+    info = show.get("model_info") if isinstance(show, dict) else None
+    if not isinstance(info, dict):
+        return None
+    for key, value in info.items():
+        if str(key).endswith(".context_length") and isinstance(value, int) and value > 0:
+            return value
+    return None
+
+
+def _reported(capabilities: list[str] | None) -> frozenset[str] | None:
+    """Map Ollama's capability names to neutral ones; None if Ollama reported none."""
+    if capabilities is None:
+        return None
+    return frozenset(REPORTED_CAPABILITIES[name] for name in capabilities
+                     if name in REPORTED_CAPABILITIES)
+
+
+def with_show(listed: ModelDescriptor, show: dict[str, Any] | None) -> ModelDescriptor:
+    """Add an /api/show reply's details to a descriptor built from /api/tags.
+
+    Locality only ever becomes remote; nothing the list reported is dropped. Without a
+    usable reply the listed descriptor is returned unchanged.
+    """
+    from coder_ai.models.discovery import parse_model
+
+    if not isinstance(show, dict):
+        return listed
+    info = parse_model({"name": listed.display_name}, show)
+    reported = _reported(info.capabilities)
+    return dataclasses.replace(
+        listed, remote=bool(listed.remote) or _reports_remote(show),
+        context_length=show_context_length(show),
+        reported=listed.reported if reported is None else reported)
+
+
+def descriptor_from_ollama(entry: dict[str, Any], show: dict[str, Any] | None = None) -> ModelDescriptor:
+    """Build a neutral descriptor from an /api/tags entry and an optional /api/show reply.
+
+    Parsing reuses models.discovery.parse_model. A model is remote only if Ollama marks it
+    with its remote_host or remote_model fields; a name ending in "cloud" alone proves
+    nothing. Ollama reports no output-token limit, so that stays unknown. With an /api/show
+    reply, the maximum context follows show_context_length, as max_context() does.
+    """
+    from coder_ai.models.discovery import parse_model
+
+    info = parse_model(entry)
+    listed = ModelDescriptor(
+        ref=ModelRef(PROVIDER_ID, normalize_model_id(info.name)), display_name=info.name,
+        remote=_reports_remote(entry), build_id=info.digest,
+        context_length=info.context_length, reported=_reported(info.capabilities))
+    return with_show(listed, show)
 
 
 def map_error(error: Exception) -> Exception:
@@ -242,6 +329,50 @@ class OllamaProvider(ChatProvider):
         return [ModelEntry(entry["name"], entry.get("digest") or None) for entry in entries
                 if isinstance(entry, dict) and isinstance(entry.get("name"), str)]
 
+    def normalize_model_id(self, model: str) -> str:
+        """Return Ollama's canonical model name (an untagged name means ':latest')."""
+        return normalize_model_id(model)
+
+    def _tag_entries(self) -> list[dict[str, Any]]:
+        """Return the /api/tags entries that have a name; raises a ProviderError on failure."""
+        try:
+            entries = self.client.tags().get("models", [])
+        except Exception as error:
+            raise map_error(error) from error
+        if not isinstance(entries, list):
+            raise InvalidResponse("Malformed /api/tags response: models is not a list")
+        return [entry for entry in entries
+                if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+                and entry["name"].strip()]
+
+    def describe_models(self) -> list[ModelDescriptor]:
+        """Return the installed models from /api/tags as neutral descriptors."""
+        return [descriptor_from_ollama(entry) for entry in self._tag_entries()]
+
+    def describe_model(self, model: str,
+                       listed: ModelDescriptor | None = None) -> ModelDescriptor | None:
+        """Return one installed model with /api/show details, or None if it is not installed.
+
+        listed is this provider's own description of the model from describe_models() in
+        the same session; with it, /api/tags is not asked again. If /api/show fails, the
+        /api/tags description is returned without the details.
+        """
+        wanted = normalize_model_id(model)
+        if (listed is None or listed.ref != ModelRef(PROVIDER_ID, wanted)
+                or listed.availability is not Availability.AVAILABLE):
+            entry = next((item for item in self._tag_entries()
+                          if normalize_model_id(item["name"]) == wanted), None)
+            if entry is None:
+                return None
+            listed = descriptor_from_ollama(entry)
+        try:
+            show = self.client.show(listed.display_name)
+        except Exception as error:  # Details are optional; failures other than requests propagate.
+            if not isinstance(map_error(error), ProviderError):
+                raise
+            show = None
+        return with_show(listed, show)
+
     def model_build(self, model: str) -> str | None:
         """Return the installed model's digest from /api/tags, or None if unknown."""
         try:
@@ -271,12 +402,7 @@ class OllamaProvider(ChatProvider):
     def max_context(self, model: str) -> int | None:
         """Return the model's trained maximum context from /api/show, if reported."""
         try:
-            info = self.client.show(model).get("model_info")
+            show = self.client.show(model)
         except Exception:  # Optional metadata only.
             return None
-        if not isinstance(info, dict):
-            return None
-        for key, value in info.items():
-            if str(key).endswith(".context_length") and isinstance(value, int) and value > 0:
-                return value
-        return None
+        return show_context_length(show)

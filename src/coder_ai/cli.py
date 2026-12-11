@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from collections.abc import Sequence
@@ -44,7 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     models = commands.add_parser(
         "models",
-        help="show Ollama's status and the models it has installed (read-only)",
+        help="show and choose models; only `models use` changes anything (the config file)",
     )
     model_actions = models.add_subparsers(dest="models_action", metavar="ACTION")
     listing = model_actions.add_parser("list", help="list installed models and their metadata")
@@ -64,6 +65,15 @@ def build_parser() -> argparse.ArgumentParser:
             assessment.add_argument(
                 "--tools", action="store_true",
                 help="recommend a model that passed the structured tool-call test")
+    model_show = model_actions.add_parser(
+        "show", help="show one model's availability, context window and capabilities")
+    model_show.add_argument("name", help="a model name from `coder models list`")
+    model_show.add_argument("--json", action="store_true",
+                            help="print the result as machine-readable JSON")
+    model_use = model_actions.add_parser(
+        "use", help="make an installed local model the active one (saved in the config file)")
+    model_use.add_argument("name", help="a model name from `coder models list`")
+    model_use.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     tests = model_actions.add_parser(
         "test-tools",
         help="test whether installed models make genuine structured tool calls",
@@ -434,7 +444,7 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
     from coder_ai.agent.validator import validate_plan
     from coder_ai.models.report import json_text
     from coder_ai.providers import ChatProvider, create_provider
-    from coder_ai.providers.base import ProviderConfigurationError
+    from coder_ai.providers.base import ProviderConfigurationError, ProviderError
 
     action = action or "status"
     manager, code = _context_manager()
@@ -445,9 +455,15 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
     as_json = getattr(args, "json", False)
 
     def client() -> ChatProvider:
-        """Return the configured provider (Ollama by default); nothing is contacted yet."""
+        """Return the configured provider (Ollama by default) after the remote-model check.
+
+        Only the model list is read; a remote model is refused before anything is sent.
+        """
+        from coder_ai.model_registry import ModelRegistry
+
         settings = load_settings()
         provider = create_provider(settings)
+        ModelRegistry(provider).check_local(settings.model)
         if not as_json:
             print(f"Planning with {settings.model} (local, nothing is executed)...", flush=True)
         return provider
@@ -565,8 +581,11 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
         print(f"Configuration error: {error}", file=sys.stderr)
         return 2
     except ProviderConfigurationError as error:
-        print(f"Provider configuration error: {error}", file=sys.stderr)
+        _print_report(f"Provider configuration error: {error}", file=sys.stderr)
         return 2
+    except ProviderError as error:
+        _print_report(f"Provider error: {error}", file=sys.stderr)
+        return 1
     if plans.save_error:
         print(f"Warning: the plan could not be saved ({plans.save_error}).", file=sys.stderr)
     return 0
@@ -714,6 +733,211 @@ def show_models(list_only: bool, as_json: bool) -> int:
     return code
 
 
+def _active_registry():
+    """Return (settings, sources, registry) for the active provider, or an exit code.
+
+    Only the active provider is created; creating it contacts nothing.
+    """
+    from coder_ai.config.settings import ConfigError, resolve_settings
+    from coder_ai.model_registry import ModelRegistry
+    from coder_ai.providers import create_provider
+    from coder_ai.providers.base import ProviderConfigurationError
+    from coder_ai.tools.capability import CapabilityGate
+
+    try:
+        settings, sources = resolve_settings()
+        provider = create_provider(settings)
+    except ConfigError as error:
+        _print_report(f"Configuration error: {error}", file=sys.stderr)
+        return 2
+    except ProviderConfigurationError as error:
+        _print_report(f"Provider configuration error: {error}", file=sys.stderr)
+        return 2
+    return settings, sources, ModelRegistry(provider, CapabilityGate())
+
+
+def list_models() -> int:
+    """List the active provider's models with availability, locality and tool-test state.
+
+    Exit codes: 0 listed, 1 the provider could not be asked, 2 bad configuration.
+    """
+    from coder_ai.model_registry import location
+    from coder_ai.providers.base import ProviderError
+    from coder_ai.providers.models import Availability
+
+    context = _active_registry()
+    if isinstance(context, int):
+        return context
+    settings, sources, registry = context
+    provider = registry.provider
+    info = provider.info
+    try:
+        models = registry.models()
+    except ProviderError as error:
+        _print_report(f"Could not list {info.name}'s models: {error}")
+        _print_report(f"Active model: {settings.model} (from {sources['model']}), availability "
+                      "unknown.")
+        return 1
+    active = registry.ref(settings.model) if settings.model else None
+    rows = [("", "MODEL", "AVAILABILITY", "LOCATION", "TOOL CALLING")]
+    for item in models:
+        rows.append(("*" if item.ref == active else "", item.display_name,
+                     item.availability.value.replace("_", " "), location(item),
+                     registry.tool_state(item)))
+    if active is not None and all(item.ref != active for item in models):
+        missing = registry.lookup(settings.model)
+        rows.append(("*", missing.display_name, missing.availability.value.replace("_", " "),
+                     location(missing), "-"))
+    lines = [f"Provider: {info.name} ({info.id})",
+             f"{len(models)} model(s) available through {info.endpoint}", ""]
+    if len(rows) > 1:
+        widths = [max(len(row[column]) for row in rows) for column in range(4)]
+        lines += ["  ".join(cell.ljust(width) for cell, width in zip(row[:4], widths))
+                  + "  " + row[4] for row in rows]
+        lines.append("")
+    else:
+        lines.append("No models are installed.")
+    if active is not None:
+        state = registry.lookup(settings.model).availability
+        lines.append(f"* active model: {settings.model} (from {sources['model']})"
+                     + ("" if state is Availability.AVAILABLE else
+                        f", {state.value.replace('_', ' ')}"))
+    lines.append("Details: `coder models show NAME`. Select: `coder models use NAME`.")
+    _print_report("\n".join(lines))
+    return 0
+
+
+def _blank_model_name(name: str, command: str) -> bool:
+    """Report an empty or whitespace-only model name; return True if it was blank.
+
+    Checked before any provider is created, so nothing is contacted or changed.
+    """
+    if name.strip():
+        return False
+    _print_report(f"A model name is required: `coder models {command} NAME`. "
+                  "`coder models list` shows the models.", file=sys.stderr)
+    return True
+
+
+def show_model(name: str, as_json: bool) -> int:
+    """Show one model's identity, availability, context window and capability profile.
+
+    Exit codes: 0 available, 1 not installed or unknown, 2 bad configuration or no name.
+    """
+    from coder_ai.config.settings import ConfigError
+    from coder_ai.context.limits import read_context_settings
+    from coder_ai.model_registry import location
+    from coder_ai.providers.models import Availability
+
+    if _blank_model_name(name, "show"):
+        return 2
+    context = _active_registry()
+    if isinstance(context, int):
+        return context
+    settings, _, registry = context
+    info = registry.provider.info
+    descriptor = registry.details(name)
+    profile = registry.profile(name, descriptor)
+    window = None
+    if descriptor.availability is Availability.AVAILABLE and not descriptor.remote:
+        try:
+            window = registry.context_window(descriptor.ref.model_id, read_context_settings(),
+                                             descriptor)
+        except ConfigError as error:
+            _print_report(f"Configuration error: {error}", file=sys.stderr)
+            return 2
+    active = bool(settings.model) and registry.ref(settings.model) == descriptor.ref
+    code = 0 if descriptor.availability is Availability.AVAILABLE else 1
+    if as_json:
+        print(json.dumps({"model": descriptor.to_dict(), "active": active,
+                          "profile": profile.to_dict(),
+                          "context_window": window.to_dict() if window else None}, indent=2))
+        return code
+    lines = [f"Model         {descriptor.ref.model_id}",
+             f"Provider      {info.name} ({descriptor.ref.provider_id}) at {info.endpoint}",
+             f"Active        {'yes' if active else 'no'}",
+             f"Availability  {descriptor.availability.value.replace('_', ' ')}"
+             + (f": {descriptor.detail}" if descriptor.detail else ""),
+             f"Location      {location(descriptor)}",
+             f"Build         {descriptor.build_id or 'unknown'}"]
+    if profile.context_length is not None:
+        lines.append(f"Max context   {profile.context_length:,} tokens "
+                     f"({profile.context_source.value})")
+    else:
+        lines.append("Max context   unknown")
+    if window is not None:
+        lines.append(f"Usable window {window.tokens:,} tokens ({window.source}): {window.detail}")
+    lines.append("Max output    unknown" if profile.max_output_tokens is None else
+                 f"Max output    {profile.max_output_tokens:,} tokens "
+                 f"({profile.max_output_source.value})")
+    lines += ["", "Capabilities (support, evidence, detail):"]
+    width = max(len(key) for key in profile.capabilities)
+    for key, status in profile.capabilities.items():
+        lines.append(f"  {key:<{width}}  {status.support.value:<11}  {status.source.value:<17}  "
+                     f"{status.detail}")
+    lines += ["", "Tool calling is used only after a structured tool-call test passes for this "
+                  "exact build (`coder models test-tools NAME`); reported metadata never enables "
+                  "it."]
+    if descriptor.remote:
+        from coder_ai.model_registry import remote_refusal
+
+        lines += ["", remote_refusal(descriptor.ref.model_id, info.name)]
+    _print_report("\n".join(lines))
+    return code
+
+
+def use_model(name: str, yes: bool) -> int:
+    """Make an installed local model the active one in the config file, after confirmation.
+
+    Exit codes: 0 saved or unchanged, 1 refused or declined, 2 bad configuration or no name.
+    Unlike `coder setup`, this does not test the model; tools stay off until its tool-call
+    test passes.
+    """
+    from coder_ai.config.editor import set_configured_model
+    from coder_ai.config.settings import ConfigError, config_path
+    from coder_ai.model_registry import ModelRefused
+
+    if _blank_model_name(name, "use"):
+        return 2
+    context = _active_registry()
+    if isinstance(context, int):
+        return context
+    settings, sources, registry = context
+    info = registry.provider.info
+    try:
+        descriptor = registry.eligible(name)
+    except ModelRefused as error:
+        _print_report(f"Not changed: {error}", file=sys.stderr)
+        return 1
+    model = descriptor.ref.model_id
+    if settings.model and registry.ref(settings.model) == descriptor.ref:
+        _print_report(f"{model} is already the active model (from {sources['model']}); nothing "
+                      "was changed.")
+        return 0
+    path = config_path()
+    tools = registry.tool_state(descriptor)
+    _print_report(f"Active model: {settings.model or 'none'} (from {sources['model']}).\n"
+                  f"New model: {model} from {info.name}, local; tool-call test: {tools}.")
+    if tools != "verified":
+        _print_report("Project tools stay off with it until its tool-call test passes "
+                      "(`coder models test-tools NAME`).")
+    if not yes and not _confirm(f"Make {model} the active model? This updates {path}."):
+        _print_report("Not changed.")
+        return 1
+    try:
+        set_configured_model(path, model)
+    except (OSError, ConfigError) as error:
+        _print_report(f"Could not save the configuration: {error}. It was not changed.",
+                      file=sys.stderr)
+        return 1
+    _print_report(f"Saved {model} as the active model in {path}. Restart CODER AI to use it.")
+    override = os.environ.get("CODER_AI_MODEL", "").strip()
+    if override and registry.ref(override) != descriptor.ref:
+        _print_report(f"Warning: CODER_AI_MODEL={override} is set in your environment and "
+                      f"overrides the config file, so {override} stays active until you unset it.")
+    return 0
+
+
 def show_hardware(as_json: bool) -> int:
     """Detect hardware and print it as text or JSON."""
     from coder_ai.hardware import detect_hardware
@@ -756,6 +980,17 @@ def launch_ui() -> int:
         print(f"Provider configuration error: {error}", file=sys.stderr)
         print("Run `coder provider list` to check the provider setup.", file=sys.stderr)
         return 2
+    if settings.model:
+        from coder_ai.model_registry import ModelRefused, ModelRegistry
+        from coder_ai.providers.base import ProviderError
+
+        try:
+            ModelRegistry(app.provider).check_local(settings.model)
+        except ModelRefused as error:
+            _print_report(f"Model refused: {error}", file=sys.stderr)
+            return 2
+        except ProviderError:
+            pass  # Unreachable now: every request is checked again before anything is sent.
     app.run()
     return 0
 
@@ -793,6 +1028,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             return show_tools_recommendation(args.json)
         if args.models_action in ("compatibility", "recommend"):
             return show_compatibility(args.models_action, args.json)
+        if args.models_action == "show":
+            return show_model(args.name, args.json)
+        if args.models_action == "use":
+            return use_model(args.name, args.yes)
+        if args.models_action == "list" and not args.json:
+            return list_models()
         listing = args.models_action == "list"
         return show_models(list_only=listing, as_json=listing and args.json)
 

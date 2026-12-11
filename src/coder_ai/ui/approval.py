@@ -102,3 +102,68 @@ class ApprovalScreen(ModalScreen[bool]):
     def action_reject(self) -> None:
         """Reject on Escape."""
         self.dismiss(False)
+
+
+class ConfirmScreen(ModalScreen[bool]):
+    """Ask a yes/no question; No is focused, and Escape or Enter on No declines."""
+
+    BINDINGS = [("escape", "decline", "No")]
+
+    CSS = """
+    ConfirmScreen {
+        align: center middle;
+    }
+
+    #confirm {
+        width: 80%;
+        max-width: 100;
+        height: auto;
+        padding: 1 2;
+        border: thick #38bdf8;
+        background: #151922;
+    }
+
+    #confirm-title {
+        text-style: bold;
+        color: #7dd3fc;
+        margin-bottom: 1;
+    }
+
+    #confirm-buttons {
+        height: 3;
+        margin-top: 1;
+        align: right middle;
+    }
+
+    #confirm-buttons Button {
+        margin-left: 1;
+    }
+    """
+
+    def __init__(self, title: str, details: str) -> None:
+        """Store the question and its explanation."""
+        super().__init__()
+        self.title_text = title
+        self.details = details
+
+    def compose(self) -> ComposeResult:
+        """Build the dialog with No focused by default."""
+        with Vertical(id="confirm"):
+            yield Static(clean_lines(self.title_text), id="confirm-title", markup=False)
+            yield Static(clean_lines(self.details), id="confirm-details", markup=False)
+            with Horizontal(id="confirm-buttons"):
+                yield Button("No", id="no", variant="primary")
+                yield Button("Yes", id="yes", variant="warning")
+
+    def on_mount(self) -> None:
+        """Focus No so Enter never confirms by accident."""
+        self.query_one("#no", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Close the dialog with the chosen answer."""
+        event.stop()
+        self.dismiss(event.button.id == "yes")
+
+    def action_decline(self) -> None:
+        """Decline on Escape."""
+        self.dismiss(False)

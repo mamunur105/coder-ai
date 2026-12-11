@@ -11,7 +11,7 @@
 | [ADR-001](#adr-001-provider-independence-through-adapters) | Provider independence through adapters | Accepted (product requirement) |
 | [ADR-002](#adr-002-local-first-cloud-optional) | Local-first, cloud-optional | Accepted (product requirement) |
 | [ADR-003](#adr-003-actions-only-through-the-central-executor) | Actions only through the central executor; text is never executed | Implemented (Phase 2.5) |
-| [ADR-004](#adr-004-capabilities-are-verified-empirically) | Capabilities are verified empirically | Implemented (Phase 2.6) |
+| [ADR-004](#adr-004-capabilities-are-verified-empirically) | Capabilities are verified empirically | Implemented (Phase 2.6); records keyed by provider since 3.4 (ADR-020) |
 | [ADR-005](#adr-005-plans-need-user-approval) | Plans need user approval | Implemented (Phase 2.8) |
 | [ADR-006](#adr-006-no-autonomous-git-commits-or-pushes) | No autonomous Git commits or pushes | Accepted (product requirement) |
 | [ADR-007](#adr-007-modify-the-roadmap-rather-than-redesign) | Modify the roadmap rather than redesign | Accepted as documented direction |
@@ -27,6 +27,7 @@
 | [ADR-017](#adr-017-cost-aware-task-routing) | Cost-aware task routing | Accepted as an architectural goal, 2026-12-01 |
 | [ADR-018](#adr-018-repository-git-configuration-is-untrusted) | Repository Git configuration is untrusted | Implemented (Phase 3.0, task 1), 2026-12-02 |
 | [ADR-019](#adr-019-async-streaming-contract-and-cancellation) | Async streaming contract and cancellation | Implemented and verified (Phase 3.3), 2026-12-11 |
+| [ADR-020](ADR-020-model-identity-registry-and-capability-profiles.md) | Model identity, registry and capability profiles (separate file) | Implemented (Phase 3.4), 2026-12-11; automated tests and available real-Ollama checks |
 | [D-001](#d-001-non-native-tool-calling-models) | Non-native tool-calling models | **PENDING USER APPROVAL** |
 | [D-002](#d-002-credential-storage) | Credential storage | **Decided** 2026-12-11: OS credential store first, `CODER_AI_<PROVIDER>_API_KEY` as fallback only when no key is stored. Verified on the real macOS Keychain; Windows and Linux pending |
 | [D-003](#d-003-tool-and-data-boundary-for-official-cli-agents) | Tool and data boundary for official CLI agents such as Claude Code | **PROPOSED RESOLUTION** (read-only reviewer); pending final approval |
@@ -58,9 +59,9 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
 
 ### ADR-004: Capabilities are verified empirically
 
-- **Status:** Implemented for Ollama tool calling (Phase 2.6). Generalization planned (Phase 3.4).
+- **Status:** Implemented for Ollama tool calling (Phase 2.6). Generalized in Phase 3.4 ([ADR-020](ADR-020-model-identity-registry-and-capability-profiles.md)).
 - **Decision:** A capability counts only after a test for the exact model build. Metadata alone is not proof. Unknown values never improve a rating.
-- **Consequences:** The capability record key will become provider + model + build/version + protocol.
+- **Consequences:** The capability record key is provider + model + build/version + protocol (store schema version 2 since 3.4; version 1 files are read as Ollama records). Capability profiles show metadata with its evidence, but only `provider_api` or `verified_test` evidence makes a capability usable.
 
 ### ADR-005: Plans need user approval
 
@@ -141,6 +142,7 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
 - **Status:** Accepted, 2026-12-01. Refines ADR-002. Today nothing is sent anywhere except to the configured Ollama host.
 - **Decision:** Project data (code, diffs, test output, context, conversation) is sent to an external provider, whether a cloud API or an official CLI tool that contacts its vendor, only with the user's explicit consent. The user can see what kind of data will be sent and to which provider. Sensitive content is redacted first. Local Only is the default.
 - **Consequences:** The cloud-egress gate (Phase 6.0) must cover CLI adapters as well as API adapters. How this applies to a CLI agent that can read files by itself is pending D-003.
+- **Until 6.0:** remote Ollama Cloud models are refused at startup, before each model request and when selecting a model ([ADR-020](ADR-020-model-identity-registry-and-capability-profiles.md), F8). No consent mechanism exists yet.
 
 ### ADR-016: Independent verification and definition of done
 

@@ -27,6 +27,7 @@ from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # Imported only for annotations, so tools and providers never import in a cycle.
+    from coder_ai.providers.models import ModelDescriptor
     from coder_ai.tools.schema import ToolCall, ToolSpec
 
 Message = dict[str, Any]
@@ -127,7 +128,11 @@ class GenerationOptions:
 
 @dataclass(frozen=True)
 class ModelEntry:
-    """One model the provider offers, with an identifier for its exact build if known."""
+    """One model the provider offers, with an identifier for its exact build if known.
+
+    Kept for list_models() callers; describe_models() returns the richer, neutral
+    ModelDescriptor (providers/models.py), which has the same name attribute.
+    """
 
     name: str
     build_id: str | None = None
@@ -270,6 +275,37 @@ class ChatProvider(ABC):
     def list_models(self) -> list[ModelEntry]:
         """Return the models the provider offers; raises ProviderError on failure."""
         raise UnsupportedCapability(f"{self.info.name} cannot list its models.")
+
+    def normalize_model_id(self, model: str) -> str:
+        """Return the provider's canonical id for a model name; the default trims spaces."""
+        return model.strip()
+
+    def describe_models(self) -> list[ModelDescriptor]:
+        """Return neutral descriptions of the offered models; raises ProviderError on failure.
+
+        The default is built from list_models() and reports nothing else: locality and
+        capabilities stay unknown.
+        """
+        from coder_ai.providers.models import ModelDescriptor, ModelRef
+
+        return [ModelDescriptor(ModelRef(self.info.id, self.normalize_model_id(entry.name)),
+                                entry.name, build_id=entry.build_id)
+                for entry in self.list_models()]
+
+    def describe_model(self, model: str,
+                       listed: ModelDescriptor | None = None) -> ModelDescriptor | None:
+        """Return one model's description with any extra metadata, or None if not offered.
+
+        listed, if given, is this provider's own describe_models() entry for the model in the
+        same session, so an adapter need not list its models again. Raises ProviderError if
+        the provider cannot be asked. The default has no extra metadata: it returns listed,
+        or searches describe_models().
+        """
+        wanted = self.normalize_model_id(model)
+        if listed is not None and listed.ref.model_id == wanted:
+            return listed
+        return next((item for item in self.describe_models() if item.ref.model_id == wanted),
+                    None)
 
     def model_build(self, model: str) -> str | None:
         """Return an identifier for the model's exact build, or None if unknown. Never raises."""

@@ -28,7 +28,7 @@ class FixedGate(CapabilityGate):
         self.verify_state = verify_state
         self.verified: list[str] = []
 
-    def known(self, model: str, digest: str | None) -> Capability | None:
+    def known(self, model: str, digest: str | None, provider_id: str = "ollama") -> Capability | None:
         """Return the fixed known state."""
         return Capability(model, self.state, "stored") if self.state else None
 

@@ -72,6 +72,11 @@ class ClipboardCommandTests(unittest.TestCase):
             self.assertIsNone(clipboard_command("linux"))
 
 
+def local_tags(model: str) -> mock.Mock:
+    """Return an /api/tags stand-in listing one local model, read before each request."""
+    return mock.Mock(return_value={"models": [{"name": model, "digest": "sha256:app"}]})
+
+
 class CoderAppTests(unittest.IsolatedAsyncioTestCase):
     """Exercise the app headlessly without a running Ollama server."""
 
@@ -104,6 +109,7 @@ class CoderAppTests(unittest.IsolatedAsyncioTestCase):
         """Submit a prompt and record the mocked model answer."""
         app = CoderApp()
         app.provider.client.chat = mock.Mock(return_value="def hello(): pass")
+        app.provider.client.tags = local_tags("qwen2.5-coder:7b")
         async with app.run_test() as pilot:
             await pilot.click("#prompt")
             await pilot.press(*"hi", "enter")
@@ -213,6 +219,7 @@ class StatusIndicatorTests(unittest.IsolatedAsyncioTestCase):
         """Show 'connected' only after a reply, and an error after a failure."""
         app = CoderApp(Settings(model="llama3:8b"))
         app.provider.client.chat = mock.Mock(side_effect=["ok", OSError("refused")])
+        app.provider.client.tags = local_tags("llama3:8b")
         async with app.run_test() as pilot:
             await pilot.click("#prompt")
             await pilot.press(*"one", "enter")

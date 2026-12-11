@@ -1,6 +1,8 @@
 """CODER AI interactive terminal application."""
 
 import asyncio
+import dataclasses
+import functools
 import json
 import shutil
 import subprocess
@@ -30,8 +32,10 @@ from coder_ai.config.settings import Settings
 from coder_ai.context.limits import ContextOverflow, estimate_tokens
 from coder_ai.context.manager import ContextManager
 from coder_ai.context.report import format_changes, format_project, format_session
+from coder_ai.model_registry import ModelRefused, ModelRegistry
 from coder_ai.providers import ChatProvider, create_provider
-from coder_ai.providers.base import StreamEnd, StreamInterrupted, TextDelta
+from coder_ai.providers.base import ProviderError, StreamEnd, StreamInterrupted, TextDelta
+from coder_ai.providers.models import ModelDescriptor
 from coder_ai.models.report import clean_lines
 from coder_ai.tools.capability import (
     CAP_FAILED,
@@ -55,7 +59,7 @@ from coder_ai.tools.session import (
     ToolEvent,
     TurnOutcome,
 )
-from coder_ai.ui.approval import ApprovalScreen
+from coder_ai.ui.approval import ApprovalScreen, ConfirmScreen
 
 RESULT_PREVIEW_CHARS = 300
 # Share of the context window kept free for tool results during a tool turn.
@@ -74,6 +78,7 @@ COMMAND_HELP = (
     ("/todo TEXT", "record an open item; /done N removes item N"),
     ("/plan ...", "plan a request as tasks and track them (/plan help)"),
     ("/provider", "show the active AI provider (change it with `coder provider`)"),
+    ("/model [NAME]", "list models, or switch this session to NAME (asks first)"),
 )
 PLAN_HELP = (
     ("/plan create TEXT", "ask the local model for a draft plan (Esc cancels)"),
@@ -306,13 +311,45 @@ class CoderApp(App):
         self._chat_worker: Worker | None = None
         self._chat_stop_requested = False
         settings = settings or Settings()
+        self.settings = settings
         # Creating the provider never contacts it; Ollama is the default.
         self.provider: ChatProvider = create_provider(settings)
+        self._model_registry: ModelRegistry | None = None
+        self._switching = False
         # No external provider exists yet; integrations must set this only
         # from a real configuration and connection check.
         self.supervisor_status = "Not configured"
         self.last_answer = ""
         self.conversation_history = []
+
+    @property
+    def models(self) -> ModelRegistry:
+        """Return the model registry for the current provider instance.
+
+        A new instance (after a model switch) gets a registry that keeps the session's
+        discovery cache when it is the same provider at the same endpoint.
+        """
+        registry = self._model_registry
+        if registry is None or registry.provider is not self.provider:
+            gate = self.tools.gate if self.tools is not None else None
+            registry = (registry.for_provider(self.provider) if registry is not None
+                        else ModelRegistry(self.provider, gate))
+            self._model_registry = registry
+        return registry
+
+    def _busy(self) -> str | None:
+        """Return what is running (chat, streaming, tools, planning or a switch), or None."""
+        if self._chat_worker is not None:
+            return "an answer is being streamed"
+        if self._turn is not None:
+            return "a tool turn is running"
+        if self._plan_cancel is not None:
+            return "planning is running"
+        if self._switching:
+            return "a model switch is waiting for your answer"
+        if self.query_one("#prompt", Input).disabled:
+            return "a request is running"
+        return None
 
     @property
     def model_label(self) -> str:
@@ -482,7 +519,147 @@ class CoderApp(App):
             f"Model: {self.provider.model}",
             "Change the provider with `coder provider use NAME` and manage API keys with "
             "`coder provider key`, outside this terminal; restart CODER AI afterwards.",
+            "Models and their capabilities: /model. Switch this session's model: /model NAME.",
         ])
+
+    # Models -----------------------------------------------------------------------
+
+    def _model_command(self, argument: str) -> None:
+        """List the models, or start switching this session to the named model."""
+        if not argument:
+            self._note("Asking for the models...", "dim")
+            self.show_models()
+            return
+        busy = self._busy()
+        if busy:
+            self._note(f"The model was not changed: {busy}. Wait for it to finish, or press Esc "
+                       "to stop it, then try again.")
+            return
+        self._switching = True
+        self._note(f"Checking {argument}...", "dim")
+        self.prepare_switch(argument)
+
+    @work(thread=True, exclusive=True, group="models-list")
+    def show_models(self) -> None:
+        """List the active provider's models and this session's model's capabilities."""
+        registry = self.models
+        try:
+            listed = registry.models()
+        except ProviderError as error:
+            self.call_from_thread(self._note, f"Could not list {self.provider.info.name}'s "
+                                              f"models: {error}")
+            return
+        profile = registry.profile(self.provider.model) if self.provider.model else None
+        self.call_from_thread(self._show_block, self._models_text(registry, listed, profile))
+
+    def _models_text(self, registry: ModelRegistry, listed: list[ModelDescriptor],
+                     profile) -> str:
+        """Describe the models, marking this session's model, and its capability profile."""
+        from coder_ai.model_registry import location
+
+        info = self.provider.info
+        active = registry.ref(self.provider.model) if self.provider.model else None
+        rows = [(("*" if item.ref == active else " "), item.display_name,
+                 item.availability.value.replace("_", " "), location(item),
+                 f"tools: {registry.tool_state(item)}") for item in listed]
+        if active is not None and all(item.ref != active for item in listed):
+            missing = registry.lookup(self.provider.model)
+            rows.append(("*", missing.display_name,
+                         missing.availability.value.replace("_", " "), location(missing), ""))
+        lines = [f"Models from {info.name} at {info.endpoint} (* this session's model):"]
+        if rows:
+            widths = [max(len(row[column]) for row in rows) for column in range(4)]
+            lines += ["  " + "  ".join(cell.ljust(width) for cell, width in zip(row[:4], widths))
+                      + "  " + row[4] for row in rows]
+        else:
+            lines.append("  No models are installed.")
+        if profile is not None:
+            lines += ["", f"Capabilities of {profile.ref.model_id} (support, evidence):"]
+            for name, status in profile.capabilities.items():
+                lines.append(f"  {name}: {status.support.value} ({status.source.value})")
+            if self.capability is not None and self.capability.model == self.provider.model:
+                lines.append(f"  project tools: {'on' if self.tools_active() else 'off'} "
+                             f"({self.capability.state.replace('_', ' ')})")
+        lines += ["", "Switch this session's model: /model NAME (asks first; your config file "
+                      "is not changed). Remote models are refused."]
+        return "\n".join(lines)
+
+    def _switch_refused(self, text: str, style: str = "yellow") -> None:
+        """End a switch attempt that did not reach confirmation."""
+        self._switching = False
+        self._note(text, style)
+
+    @work(thread=True, exclusive=True, group="models-switch")
+    def prepare_switch(self, name: str) -> None:
+        """Check that the model may be selected, then ask for confirmation."""
+        registry = self.models
+        try:
+            descriptor = registry.eligible(name)
+        except ModelRefused as error:
+            self.call_from_thread(self._switch_refused, f"The model was not changed: {error}")
+            return
+        if self.provider.model and registry.ref(self.provider.model) == descriptor.ref:
+            self.call_from_thread(self._switch_refused,
+                                  f"{descriptor.ref.model_id} is already this session's model.",
+                                  "cyan")
+            return
+        self.call_from_thread(self._confirm_switch, descriptor, registry.tool_state(descriptor))
+
+    def _confirm_switch(self, descriptor: ModelDescriptor, tools: str) -> None:
+        """Ask before switching this session to an eligible model."""
+        model = descriptor.ref.model_id
+        details = "\n".join([
+            f"Provider:        {self.provider.info.name}",
+            f"Current model:   {self.provider.model or 'none'}",
+            f"New model:       {model} (local, {descriptor.availability.value})",
+            f"Tool-call test:  {tools} for this build",
+            "",
+            "Only this session changes; your config file is not changed (use `coder models use "
+            "NAME` for that). The conversation is kept. Project tools stay off until the new "
+            "model passes its tool-call test.",
+        ])
+        self.push_screen(ConfirmScreen(f"Switch this session to {model}?", details),
+                         functools.partial(self._finish_switch, descriptor))
+
+    def _finish_switch(self, descriptor: ModelDescriptor, confirmed: bool | None) -> None:
+        """Switch to a new provider instance for the model, if confirmed and nothing is running."""
+        self._switching = False
+        model = descriptor.ref.model_id
+        if not confirmed:
+            self._note("The model was not changed.", "cyan")
+            return
+        busy = self._busy()
+        if busy:
+            self._note(f"The model was not changed: {busy}.")
+            return
+        try:
+            provider = create_provider(dataclasses.replace(self.settings, model=model))
+        except ProviderError as error:
+            self._note(f"The model was not changed: {error}")
+            return
+        if provider.info.id != descriptor.ref.provider_id or provider.model != model:
+            self._note("The model was not changed: the new provider does not match.")
+            return
+        # A new instance, never a changed live one; tools stay off until the new check passes.
+        self.provider = provider
+        self.settings = dataclasses.replace(self.settings, model=model)
+        self.capability = None
+        self._note(f"This session now uses {model} via {provider.info.name}. The conversation "
+                   "is kept; your config file is unchanged.", "cyan")
+        self.query_one("#status", Static).update(self.status_line("connected"))
+        if self.context is not None:
+            self.report_window(provider, model)
+        if self.tools is not None:
+            self._announce_tools()
+
+    @work(thread=True, exclusive=True, group="window")
+    def report_window(self, provider: ChatProvider, model: str) -> None:
+        """Recompute and show the context window for a newly selected model."""
+        window = self.context.window(provider, model)
+        if provider is self.provider:
+            self.call_from_thread(self._note, f"Context window for {model}: {window.tokens:,} "
+                                              f"tokens ({window.source}).", "dim")
+            self.call_from_thread(self._update_context_status)
 
     def handle_command(self, text: str) -> None:
         """Run a context command typed into the prompt."""
@@ -501,6 +678,8 @@ class CoderApp(App):
             self._show_block(format_session(context))
         elif command == "/provider":
             self._show_block(self._provider_text())
+        elif command == "/model":
+            self._model_command(argument)
         elif command == "/context":
             self._show_block(self._last_context_text())
         elif command == "/new":
@@ -624,6 +803,7 @@ class CoderApp(App):
         plans = self.plans
         message = ""
         try:
+            self.models.check_local(self.provider.model)
             if action == "create":
                 plan = plans.create(text, self.provider, self.provider.model, cancel)
             elif action == "retry":
@@ -642,7 +822,7 @@ class CoderApp(App):
             for line in (message, notes):
                 if line:
                     self.call_from_thread(self._note, line, "cyan")
-        except PlanError as error:
+        except (PlanError, ProviderError) as error:
             self.call_from_thread(self._note, str(error), "bold red")
         finally:
             self.call_from_thread(self._planning_finished)
@@ -694,31 +874,47 @@ class CoderApp(App):
             self._note(f"Project tools are disabled: {self.tools.unavailable_reason}")
             return
         self._note(f"Checking whether {self.provider.model} can use project tools...")
-        self.check_tool_capability(self.provider.model)
+        self.check_tool_capability(self.provider.model, self.provider)
 
     @work(thread=True, exclusive=True, group="capability")
-    def check_tool_capability(self, model: str) -> None:
-        """Use a saved result for this exact model build, or test it, in the background."""
-        name = self.provider.info.name
-        if not self.provider.capabilities.native_tool_calling:
+    def check_tool_capability(self, model: str, provider: ChatProvider | None = None) -> None:
+        """Use a saved result for this provider's exact model build, or test it, in the background.
+
+        The provider instance is passed in, so a result can never be applied to a model the
+        session has switched to in the meantime. A remote model is refused before any test
+        prompt is sent.
+        """
+        provider = provider or self.provider
+        name = provider.info.name
+        if not provider.capabilities.native_tool_calling:
             # Unsupported is reported as such; tools are never enabled by assumption.
             capability = Capability(model, CAP_UNSUPPORTED, SOURCE_RUNTIME,
                                     f"{name} does not support native structured tool calls.")
-            self.call_from_thread(self._capability_ready, capability)
+            self.call_from_thread(self._capability_ready, capability, provider)
             return
-        digest = model_digest(self.provider, model)
-        capability = self.tools.gate.known(model, digest)
+        try:
+            registry = self.models
+            if registry.provider is not provider:
+                registry = registry.for_provider(provider)
+            registry.check_local(model)
+        except ProviderError as error:
+            self.call_from_thread(self._note, f"Project tools are disabled: {error}")
+            return
+        digest = model_digest(provider, model)
+        capability = self.tools.gate.known(model, digest, provider.info.id)
         if capability is None and digest is None:
             capability = Capability(model, CAP_FAILED, SOURCE_RUNTIME,
                                     f"{name} did not list this model, so it could not be tested.")
         elif capability is None:
             self.call_from_thread(self._note, "Testing structured tool calling with 3 harmless "
                                               "prompts (nothing is executed)...")
-            capability = self.tools.gate.verify(self.provider, model, digest)
-        self.call_from_thread(self._capability_ready, capability)
+            capability = self.tools.gate.verify(provider, model, digest)
+        self.call_from_thread(self._capability_ready, capability, provider)
 
-    def _capability_ready(self, capability: Capability) -> None:
-        """Show the verification result for the active model."""
+    def _capability_ready(self, capability: Capability, provider: ChatProvider | None = None) -> None:
+        """Show the verification result if it is for the active provider instance and model."""
+        if provider is not None and provider is not self.provider:
+            return  # The session switched models while the check ran.
         if capability.model == self.provider.model:
             self.capability = capability
             self._note(capability.notice())
@@ -732,6 +928,12 @@ class CoderApp(App):
     @work(thread=True, exclusive=True, group="tools")
     def run_tool_turn(self, prompt: str) -> None:
         """Answer a prompt with structured tool calls, in a worker thread."""
+        try:
+            self.models.check_local(self.provider.model)
+        except ProviderError as error:
+            self.call_from_thread(self._turn_finished, TurnOutcome(error=str(error)))
+            self.call_from_thread(self._note, str(error), "bold red")
+            return
         session = self.tools.session(self.provider, self.provider.model, self._approve_from_thread)
         context_text, history = "", None
         if self.context is not None:
@@ -904,6 +1106,12 @@ class CoderApp(App):
         conversation = self.query_one("#conversation", RichLog)
 
         try:
+            try:
+                await asyncio.to_thread(self.models.check_local, self.provider.model)
+            except ModelRefused as error:
+                self._note(f"Model refused: {error}", "bold red")
+                self.query_one("#status", Static).update(self.status_line("model refused"))
+                return
             if self.context is None:
                 response = await asyncio.to_thread(
                     self.provider.ask,
@@ -952,6 +1160,12 @@ class CoderApp(App):
         view = _StreamView(conversation, live, self.LIVE_REFRESH)
         closing = False
         try:
+            try:
+                await asyncio.to_thread(self.models.check_local, self.provider.model)
+            except ModelRefused as error:
+                self._note(f"Model refused: {error}", "bold red")
+                self.query_one("#status", Static).update(self.status_line("model refused"))
+                return
             try:
                 built = await asyncio.to_thread(self.context.prepare, prompt, self.provider,
                                                 self.provider.model)
