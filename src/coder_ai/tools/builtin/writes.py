@@ -7,8 +7,8 @@ the write outside the project (Architecture R-08). The new bytes are written to 
 temporary file in the same directory and published with commit_or_abort, which refuses
 to publish after the tool's time limit.
 
-Nothing here deletes a file, creates a directory, or keeps a snapshot. Rollback is
-Phase 4.4.
+Successful writes are recorded as changesets (Phase 4.4). Rollback removes AI-created
+files or restores prior bytes; it does not create folders.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import stat
 from pathlib import PurePosixPath
 from typing import Any
 
+from coder_ai.changesets.record import ChangesetError, record_successful_write
 from coder_ai.tools.commit import commit_or_abort
 from coder_ai.tools.permissions import PermissionLevel
 from coder_ai.tools.schema import ParamSpec, ToolError, ToolSpec
@@ -359,6 +360,12 @@ class FileWrites:
             if temp is not None:
                 _unlink(parent, temp)
             parent.close()
+        try:
+            record_successful_write(
+                self.workspace.root, tool="create_file", relative_path=relative,
+                before=None, after=data, mode=0o644)
+        except ChangesetError as error:
+            raise WorkspaceError(str(error)) from error
         return {"path": "/".join(_parts(relative)), "bytes_written": len(data), "created": True}
 
     def _replace_plan(self, arguments: dict[str, Any]) -> tuple[str, str, str]:
@@ -401,6 +408,10 @@ class FileWrites:
         parent, name = _open_parent(self.workspace, relative)
         temp: str | None = None
         try:
+            before_bytes, mode = _read_regular(parent, name, relative)
+            if _sha256(before_bytes) != expected:
+                raise WorkspaceError(
+                    f"'{_display(relative)}' changed after approval, so it was not written.")
             temp = _write_temp(parent, data)
 
             def publish() -> None:
@@ -414,6 +425,12 @@ class FileWrites:
             if temp is not None:
                 _unlink(parent, temp)
             parent.close()
+        try:
+            record_successful_write(
+                self.workspace.root, tool="write_file", relative_path=relative,
+                before=before_bytes, after=data, mode=mode)
+        except ChangesetError as error:
+            raise WorkspaceError(str(error)) from error
         return {"path": "/".join(_parts(relative)), "bytes_written": len(data), "created": False}
 
     def _edit_plan(self, arguments: dict[str, Any]) -> tuple[str, str, str, str]:
@@ -470,6 +487,10 @@ class FileWrites:
         parent, name = _open_parent(self.workspace, relative)
         temp: str | None = None
         try:
+            before_bytes, mode = _read_regular(parent, name, relative)
+            if _sha256(before_bytes) != expected:
+                raise WorkspaceError(
+                    f"'{_display(relative)}' changed after approval, so it was not written.")
             temp = _write_temp(parent, data)
 
             def publish() -> None:
@@ -483,6 +504,12 @@ class FileWrites:
             if temp is not None:
                 _unlink(parent, temp)
             parent.close()
+        try:
+            record_successful_write(
+                self.workspace.root, tool="edit_file", relative_path=relative,
+                before=before_bytes, after=data, mode=mode)
+        except ChangesetError as error:
+            raise WorkspaceError(str(error)) from error
         return {"path": "/".join(_parts(relative)), "bytes_written": len(data), "created": False}
 
 

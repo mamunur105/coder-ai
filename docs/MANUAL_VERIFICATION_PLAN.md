@@ -97,7 +97,16 @@ Read-only tools still record one `policy.allowed` event per call. Phase 4.3 adde
 4. Ask it to write `.env` or a path that contains `..`. The write is refused and nothing outside the project changes.
 5. Start a write and kill the process after the approval, during the tool. A new `coder` refuses the next write until `coder audit resolve`. Inspect the file yourself before resolving; the journal cannot tell you whether the replace finished.
 
-## 6. Phase 4.5 — safe command execution
+## 6. Phase 4.4 — changesets and rollback
+
+**Not run.** Use a disposable project. Windows and Linux are not verified.
+
+1. Approve an AI `create_file` and an AI `write_file`. Run `list_changesets` in the TUI or `coder` if available; note the changeset id.
+2. Approve `rollback_changeset` with typed confirmation. Files return to their prior state; created files disappear.
+3. Repeat an AI write, edit the file yourself, then attempt rollback. Rollback is refused and the file keeps your edit.
+4. Confirm `coder audit list` shows `changeset.recorded` and `changeset.rollback` without file paths or contents.
+
+## 7. Phase 4.5 — safe command execution
 
 **Not run.** Use a disposable project. Windows and Linux are not verified.
 

@@ -118,6 +118,7 @@ class ResourceKind(str, Enum):
     COMMAND = "command"
     REPOSITORY = "repository"
     SESSION = "session"
+    CHANGESET = "changeset"
 
 
 class Decision(str, Enum):
@@ -261,6 +262,12 @@ CATALOGUE: dict[str, EventSpec] = {spec.type: spec for spec in (
     _spec("git.inspected", Category.FILE_GIT, Importance.DIAGNOSTIC, (Action.INSPECT,),
           {O.SUCCEEDED, O.FAILED, O.TIMED_OUT}, {"operation": OPERATIONS, "repository": bool,
                                                 "truncated": bool}, {ResourceKind.REPOSITORY}),
+    _spec("changeset.recorded", Category.FILE_GIT, Importance.NORMAL, (Action.CREATE,),
+          {O.SUCCEEDED, O.FAILED}, {"changeset_id": str, "entries": int, "files": int},
+          {ResourceKind.CHANGESET}),
+    _spec("changeset.rollback", Category.TOOL, Importance.CRITICAL, (Action.RUN,),
+          {O.REQUESTED, O.SUCCEEDED, O.FAILED, O.REFUSED, O.TIMED_OUT, O.CANCELLED},
+          {"changeset_id": str, "files": int, "conflicts": int}, {ResourceKind.CHANGESET}),
 )}
 del O
 

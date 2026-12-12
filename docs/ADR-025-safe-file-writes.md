@@ -8,7 +8,7 @@
 
 Before Phase 4.3 every built-in tool was read-only. The policy engine already asked before a write and recorded a protected-run intent, but no shipped tool used that path. The roadmap's acceptance line is: writes only inside the project boundary, and only according to policy.
 
-Phase 4.4 (changesets, snapshots and rollback) is a separate phase and is not part of this work. A write that succeeds cannot yet be reverted by CODER AI.
+Phase 4.4 ([ADR-027](ADR-027-changesets-and-rollback.md)) records successful writes and provides rollback; it was not part of the original 4.3 delivery.
 
 ## Decision
 

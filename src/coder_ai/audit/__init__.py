@@ -42,6 +42,7 @@ from coder_ai.audit.journal import (
     RecordingStatus,
     actor,
     correlation,
+    current_correlation_id,
     default_directory,
     get_journal,
     new_correlation_id,
@@ -64,7 +65,7 @@ __all__ = [
     "Decision", "ErrorSummary", "Importance", "JournalBlocked", "JournalCorrupt",
     "JournalError", "JournalUnavailable", "Outcome", "PendingAction", "ProviderIdentity",
     "RecordingStatus", "Resource", "ResourceKind", "SQLiteJournalStore", "Tokens", "VerifyReport", "actor", "correlation",
-    "default_directory", "get_journal", "identifier", "is_provider_id", "new_correlation_id",
+    "current_correlation_id", "default_directory", "get_journal", "identifier", "is_provider_id", "new_correlation_id",
     "project_ref",
     "safe_text", "set_journal", "verify_export", "without_credentials",
 ]

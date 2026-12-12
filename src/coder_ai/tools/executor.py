@@ -345,11 +345,16 @@ class ToolExecutor:
         lock = threading.Lock()
         abort = threading.Event()
 
+        correlation_id = audit.current_correlation_id()
+
         def invoke() -> Any:
             """Run the handler with this call's commit gate installed."""
             token = commit_gate.set((lock, abort))
             try:
-                return spec.handler(arguments)
+                if correlation_id is None:
+                    return spec.handler(arguments)
+                with audit.correlation(correlation_id):
+                    return spec.handler(arguments)
             finally:
                 commit_gate.reset(token)
 

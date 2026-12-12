@@ -444,6 +444,11 @@ def correlation(correlation_id: str) -> Iterator[str]:
         _correlation.reset(token)
 
 
+def current_correlation_id() -> str | None:
+    """Return the correlation id for events in this context, if any."""
+    return _correlation.get()
+
+
 def new_correlation_id() -> str:
     """Return a new random correlation ID."""
     return uuid.uuid4().hex

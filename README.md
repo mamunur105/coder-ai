@@ -47,7 +47,7 @@ These version-controlled documents are the source of truth for the project. Read
 - Conversation memory per project: earlier messages, the active task, requirements, decisions and open items are saved locally and resumed next time (`/session`, `/new`, `/clear`)
 - Context budget: requests are fitted to the model's real context window, and the UI says what did not fit
 - Planning: the local model turns a development request into a reviewable plan of small tasks with dependencies, acceptance criteria and verification steps; CODER AI validates it, keeps it a draft until you approve it, and tracks the task states you set (`coder plan`, `/plan`). Planning never edits files or runs anything
-- Approved file writes: `create_file`, `write_file` and `edit_file` change text inside the project only after you approve that one call (`write_file` and `edit_file` also require typing `approve`). They do not follow symlinks, leave the project, or delete files. There is no rollback yet
+- Approved file writes: `create_file`, `write_file` and `edit_file` change text inside the project only after you approve that one call (`write_file` and `edit_file` also require typing `approve`). They do not follow symlinks or leave the project. `rollback_changeset` can undo an AI write (not Git); it refuses if you edited the file since
 - Configurable Ollama host and model, stored outside the repository
 - Audit journal: a local, append-only record of model requests, tool calls, approvals and protected changes, without prompts, code or credentials (`coder audit`; see [Audit journal](#audit-journal))
 - Provider selection (`coder provider`, `/provider`); Ollama is the default and currently the only provider. Provider API keys can be kept only in the operating system's credential store, never in the config file (`coder provider key`)
@@ -400,7 +400,7 @@ When you start `coder` inside a project folder, the model can use a small set of
 | `write_file` | Replaces an existing text file. Asks you first and requires typing `approve`. Shows a diff |
 | `edit_file` | Replaces one exact piece of text in an existing file. Asks you first and requires typing `approve`. Shows a diff |
 
-`create_file`, `write_file`, `edit_file` and `run_project_command` go through the policy engine. Each approval covers that one call only. They cannot follow a symlink, leave the project folder, write a secret-looking path, create a folder, or delete a file. No tool can run a command of the model's choosing or use the network. (`get_git_status` runs only the fixed, read-only `git status` described in [Git safety](#git-safety).) There is no rollback yet: a write that succeeds stays until you change the file yourself.
+`create_file`, `write_file`, `edit_file` and `run_project_command` go through the policy engine. Each approval covers that one call only. They cannot follow a symlink, leave the project folder, write a secret-looking path, create a folder, or delete a file. No tool can run a command of the model's choosing or use the network. (`get_git_status` runs only the fixed, read-only `git status` described in [Git safety](#git-safety).) `list_changesets` and `rollback_changeset` revert AI file changes without Git; rollback needs approval and refuses when a file no longer matches the AI result.
 
 ### How a tool call is handled
 
@@ -821,7 +821,7 @@ That store errors (locked, access denied) block the environment-variable fallbac
 
 ### Tool-calling limitations
 
-- File tools can create a text file or replace text in one. They cannot delete a file, create a folder, or roll a write back (rollback is a later phase). A command of the model's choosing is still not available.
+- File tools can create a text file or replace text in one. They cannot create a folder or delete a file except through `rollback_changeset` reverting an AI create. A command of the model's choosing is still not available.
 - Tools are enabled only for models that pass the structured tool-call test. With the default model (`qwen2.5-coder:7b`) and Ollama 0.40.18 they were disabled when last tested (2026-11-27).
 - The tool-call test uses three short prompts. Passing it shows the model can use Ollama's structured interface; it does not guarantee good tool use in longer tasks.
 - Candidate download models in the catalog have not been tested by CODER AI; whether they pass depends on the model and your Ollama version.
