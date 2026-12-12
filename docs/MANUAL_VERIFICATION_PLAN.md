@@ -144,12 +144,13 @@ Read-only tools still record one `policy.allowed` event per call. Phase 4.3 adde
 5. With audit journal unavailable, confirm transfer is refused.
 6. `tests/test_provider_conformance.py` must stay green in CI.
 
-**6.2 OpenAI provider (not run live):**
+**6.2 OpenAI Codex CLI reviewer (automated tests on macOS; live checks not run):**
 
-1. `coder provider key set openai` (or `CODER_AI_OPENAI_API_KEY`) then `coder provider use openai` and `coder models use gpt-4o-mini --yes`.
-2. Deny egress consent on first chat; confirm no request leaves the machine and audit shows `egress.decided` denied.
-3. Approve once; confirm one completion only and audit shows `egress.*` plus `model.invocation.*` without prompts in the journal.
-4. `coder provider use ollama` returns to local default without automatic switching.
+1. `coder review status` lists Claude and Codex availability; with `codex` missing or `codex login status` failing, Codex shows disabled.
+2. `coder review run --provider openai-codex --packet-file /tmp/packet.txt` shows egress preview; denying sends nothing (`egress.decided` denied).
+3. Wrapper script as `codex` proves argv uses `exec --sandbox read-only --ignore-user-config --ephemeral`, cwd is under `/tmp`, and `OPENAI_API_KEY` is not in the child environment (see automated tests).
+4. Invalid JSONL from Codex is refused with a non-zero exit code.
+5. **Live Codex login and network:** not verified in CI; run manually only with owner authorization.
 
 **6.1 Claude Code reviewer (automated tests on macOS; live checks not run):**
 

@@ -27,6 +27,10 @@ class ReviewResult:
     cli_version: str | None = None
 
 
+class ReviewerError(Exception):
+    """The reviewer could not complete."""
+
+
 class ReviewProvider(ABC):
     """External read-only reviewer; never mutates the project."""
 

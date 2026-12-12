@@ -59,9 +59,9 @@ Status of every phase below: **Planned** (not started), unless marked otherwise.
 |---|---|---|---|
 | 6.0 | **Done (2026-12-12), [ADR-030](ADR-030-cloud-egress-gate.md).** `EgressGate` / `egress_wrap()` on non-local providers; per-transfer consent and audit (`egress.requested/decided/transferred`); secret redaction; policy `external_requires_approval` → Ask when operational; conformance helpers.<br>**Verification:** `tests/test_egress_gate.py`, `tests/test_provider_conformance.py`. **Not verified:** manual §4/§6.0 checks; live remote/cloud transfers; Windows/Linux. | Phase 3, 4.1 | No adapter can bypass the egress gate (tested for wrapped providers) |
 | 6.1 | **Done (2026-12-12), [ADR-032](ADR-032-claude-code-cli-adapter.md).** Prompt-only `claude -p` reviewer; `ReviewProvider`; `coder review`; egress + audit; capability probe disables when flags missing.<br>**Verification:** `tests/test_claude_code_reviewer.py`, `tests/test_review_packet.py`. **Not verified:** manual §6.1/§8.1 live subscription; Windows/Linux. Anthropic API adapter only if explicitly configured (ADR-014). | 6.0, D-003 | Passes the conformance suite without core changes |
-| 6.2 | **Done (2026-12-12), [ADR-033](ADR-033-openai-provider.md).** `openai` provider via official API; D-002 credentials; egress + audit through `create_provider`.<br>**Verification:** `tests/test_openai_provider.py`. **Not verified:** live API; Windows/Linux. | 6.0 | Same |
-| 6.3 | Google Gemini integration | 6.0 | Same |
-| later | Future providers through the same adapter architecture | 6.0 | Same |
+| 6.2 | **Done (2026-12-12), [ADR-035](ADR-035-openai-codex-cli-adapter.md).** Prompt-only `codex exec` reviewer (`--sandbox read-only`, `--ignore-user-config`); `openai-codex` via `coder review --provider openai-codex`; egress + audit; probe disables when CLI/login/flags missing. Direct OpenAI API **not** in scope ([ADR-034](ADR-034-cli-first-external-agents.md)).<br>**Verification:** `tests/test_codex_cli_reviewer.py`. **Not verified:** live Codex login/network; Windows/Linux. | 6.0 | Same |
+| 6.3 | **Planned (not started).** Official **Gemini CLI** read-only reviewer ([ADR-034](ADR-034-cli-first-external-agents.md)); not a direct Gemini API adapter. | 6.0 | Same |
+| later | Other official CLI integrations (optional); each needs its own ADR and permission boundary | 6.0 | Same |
 
 ### Phase 7: Intelligent Routing and Escalation
 

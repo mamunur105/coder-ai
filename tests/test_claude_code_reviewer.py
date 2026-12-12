@@ -10,14 +10,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from coder_ai.providers.claude_code.reviewer import ReviewerError
-
 import audit_isolation  # noqa: F401
 
 from coder_ai.providers.claude_code.environment import claude_code_environment
 from coder_ai.providers.claude_code.invoke import build_review_argv, run_review_cli
 from coder_ai.providers.claude_code.probe import locate_claude, probe_claude_cli, validate_invocation_argv
 from coder_ai.providers.claude_code.reviewer import create_claude_code_reviewer
+from coder_ai.review.base import ReviewerError
 from coder_ai.providers.egress_gate import EgressGate, gate_operational, set_gate_operational
 from coder_ai.review.findings import ReviewParseError, parse_findings_payload
 from coder_ai.review.packet import ReviewPacket

@@ -179,15 +179,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     review_cmd = commands.add_parser(
         "review",
-        help="run an external read-only reviewer (Claude Code CLI)",
-        description="Send a CODER AI-built review packet to Claude Code in prompt-only mode. "
+        help="run an external read-only reviewer (Claude Code or OpenAI Codex CLI)",
+        description="Send a CODER AI-built review packet to an official CLI in prompt-only mode. "
                     "Nothing runs until you approve the egress transfer. This is not a chat "
                     "provider and does not modify your project.",
     )
     review_actions = review_cmd.add_subparsers(dest="review_action", metavar="ACTION")
     review_actions.add_parser(
         "status",
-        help="show whether the Claude Code reviewer is available on this machine",
+        help="show whether external CLI reviewers are available on this machine",
     )
     review_run = review_actions.add_parser(
         "run",
@@ -197,6 +197,12 @@ def build_parser() -> argparse.ArgumentParser:
                           help="build the packet from a task on the active plan")
     review_run.add_argument("--packet-file", type=Path, metavar="PATH",
                             help="read the packet body from a text file instead of a task")
+    review_run.add_argument(
+        "--provider",
+        default="claude-code",
+        choices=("claude-code", "openai-codex"),
+        help="review provider (default: claude-code)",
+    )
     review_run.add_argument("--yes", action="store_true",
                             help="approve the egress transfer without prompting")
     review_run.add_argument("--json", action="store_true",
@@ -802,32 +808,46 @@ def _audit_archive(journal, yes: bool) -> int:
 
 
 def run_review(action: str | None, args: argparse.Namespace) -> int:
-    """External read-only review (Phase 6.1). Exit codes: 0 ok, 1 failed/refused, 2 config."""
+    """External read-only review (Phase 6.1+). Exit codes: 0 ok, 1 failed/refused, 2 config."""
     from coder_ai.agent import PlanOrchestrator, PlanError
     from coder_ai.models.report import json_text
     from coder_ai.providers import egress_gate
     from coder_ai.providers.claude_code.probe import probe_claude_cli
-    from coder_ai.providers.claude_code.reviewer import ReviewerError, create_claude_code_reviewer
+    from coder_ai.providers.codex_cli.probe import probe_codex_cli
+    from coder_ai.review.base import ReviewerError
     from coder_ai.review.packet import ReviewPacket
-    from coder_ai.review.service import run_claude_review, run_claude_review_for_task
+    from coder_ai.review.registry import create_reviewer
+    from coder_ai.review.service import run_review as run_reviewer, run_review_for_task
 
     action = action or "status"
     if action == "status":
-        probe = probe_claude_cli()
+        claude = probe_claude_cli()
+        codex = probe_codex_cli()
         lines = [
-            f"Claude Code reviewer: {'available' if probe.enabled else 'disabled'}",
+            f"Claude Code reviewer (claude-code): "
+            f"{'available' if claude.enabled else 'disabled'}",
         ]
-        if probe.version:
-            lines.append(f"CLI version: {probe.version}")
-        if probe.executable:
-            lines.append(f"Executable: {probe.executable}")
-        if probe.reason:
-            lines.append(f"Note: {probe.reason}")
+        if claude.version:
+            lines.append(f"  CLI version: {claude.version}")
+        if claude.executable:
+            lines.append(f"  Executable: {claude.executable}")
+        if claude.reason:
+            lines.append(f"  Note: {claude.reason}")
         lines.append(
-            "Usage limits and terms are governed by Anthropic's current plan; CODER AI does "
+            f"OpenAI Codex reviewer (openai-codex): "
+            f"{'available' if codex.enabled else 'disabled'}",
+        )
+        if codex.version:
+            lines.append(f"  CLI version: {codex.version}")
+        if codex.executable:
+            lines.append(f"  Executable: {codex.executable}")
+        if codex.reason:
+            lines.append(f"  Note: {codex.reason}")
+        lines.append(
+            "Usage limits and terms are governed by each vendor's current plan; CODER AI does "
             "not promise unlimited CLI use.")
         _print_report("\n".join(lines))
-        return 0 if probe.enabled else 1
+        return 0 if (claude.enabled or codex.enabled) else 1
 
     if action != "run":
         _print_report("Unknown review action. Try: coder review status | coder review run",
@@ -840,15 +860,15 @@ def run_review(action: str | None, args: argparse.Namespace) -> int:
         if args.yes:
             return True
         _print_report(view.preview)
-        return _confirm("Send this review packet to Claude Code?")
+        label = "Claude Code" if args.provider == "claude-code" else "OpenAI Codex"
+        return _confirm(f"Send this review packet to {label}?")
 
     egress_gate.set_egress_approver(approver)
     try:
-        probe = probe_claude_cli()
-        reviewer = create_claude_code_reviewer(probe=probe)
+        reviewer = create_reviewer(args.provider)
         available = reviewer.availability()
         if not available.available:
-            _print_report(available.reason or "Claude Code reviewer is not available.",
+            _print_report(available.reason or "The selected reviewer is not available.",
                           file=sys.stderr)
             return 1
         if args.packet_file and args.task:
@@ -857,7 +877,7 @@ def run_review(action: str | None, args: argparse.Namespace) -> int:
         if args.packet_file:
             text = args.packet_file.read_text(encoding="utf-8")
             packet = ReviewPacket(title=args.packet_file.name, body=text)
-            result = run_claude_review(reviewer, packet)
+            result = run_reviewer(reviewer, packet)
         elif args.task:
             manager, code = _context_manager()
             if manager is None:
@@ -866,7 +886,7 @@ def run_review(action: str | None, args: argparse.Namespace) -> int:
             plans.load()
             if plans.plan is None:
                 raise PlanError("There is no active plan.")
-            result = run_claude_review_for_task(reviewer, plans.plan, args.task, manager.workspace.root)
+            result = run_review_for_task(reviewer, plans.plan, args.task, manager.workspace.root)
         else:
             _print_report("coder review run needs --task TASK_ID or --packet-file PATH.",
                           file=sys.stderr)

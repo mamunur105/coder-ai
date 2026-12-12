@@ -12,7 +12,7 @@ CODER AI aims to do as much software development work as reasonably possible wit
 
 - **Local AI is the primary engine.** Suitable local models (through Ollama first) do the work; tools are enabled only for models that pass a capability test.
 - **Premium AI is optional (Controlled Escalation).** Local models may be switched automatically under your policy. When they are not enough, CODER AI may *ask* to use a premium provider, explaining what would be sent and why. It never escalates silently, approving a plan never counts as premium permission, and no paid API usage is ever started automatically.
-- **Claude Code integration (planned) uses the official CLI.** CODER AI will launch your installed `claude` command; you log in through Claude Code itself, with your own account. CODER AI never reads or stores Claude credentials. The integration will initially act only as a read-only reviewer, and it stays disabled if that restriction cannot be verified.
+- **External AI uses official CLIs only** ([AGENTS.md](AGENTS.md), [ADR-034](docs/ADR-034-cli-first-external-agents.md)): optional read-only reviewers via **`coder review`** (`claude-code`, `openai-codex`). You log in through each vendor's CLI; CODER AI does not manage API keys for Codex/Claude/Gemini or extract CLI credentials. Missing CLIs do not affect local Ollama use.
 - **No premium subscription is required.** Every core workflow works with local models only.
 
 Most of this is planned, not built. Today CODER AI can create and edit project text files only after you approve that exact call. It does not delete files, roll a write back, run commands of the model's choosing, or talk to any premium or cloud provider. See [implementation status](docs/ARCHITECTURE.md#implementation-status).

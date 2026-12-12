@@ -1,6 +1,8 @@
 # ADR-033: OpenAI API provider (Phase 6.2)
 
-- **Status:** Implemented (Phase 6.2), 2026-12-12.
+> **Superseded (2026-12-12):** Withdrawn by [ADR-034](ADR-034-cli-first-external-agents.md). Phase 6.2 is implemented as the **OpenAI Codex CLI** reviewer ([ADR-035](ADR-035-openai-codex-cli-adapter.md)); the REST `openai` ChatProvider was removed from the codebase. This record is kept for history.
+
+- **Status:** ~~Implemented~~ **Superseded** — do not implement.
 - **Verification:** automated tests on macOS (`tests/test_openai_provider.py`). **Not verified:** live API calls; Windows/Linux.
 - **Related:** [ADR-002](ARCHITECTURE_DECISIONS.md#adr-002-local-only-first-cloud-only-with-consent), [ADR-015](ARCHITECTURE_DECISIONS.md#adr-015-explicit-consent-for-external-data-transfer), [ADR-030](ADR-030-cloud-egress-gate.md), [ADR-020](ADR-020-model-identity-registry-and-capability-profiles.md).
 

@@ -44,7 +44,7 @@ These are product requirements, not optional future enhancements. Every design a
 
 | # | Requirement | Meaning |
 |---|---|---|
-| 1 | **Provider independence** | Ollama, other local providers, official CLI tools (such as Claude Code), and cloud APIs (such as Anthropic, OpenAI and Google Gemini) are supported through adapters. Adding a provider means writing an adapter and passing the conformance tests, not rewriting the application. |
+| 1 | **Provider independence** | Local chat uses **Ollama**; optional external assistance uses **official CLI agents** (Claude Code, OpenAI Codex, Gemini CLI) via dedicated adapters ([ADR-034](ADR-034-cli-first-external-agents.md), [AGENTS.md](../AGENTS.md)). Direct REST API adapters for those vendors are not part of the approved Phase 6 roadmap. |
 | 2 | **Model agnosticism** | No dependency on a particular model or vendor. Changing models never requires changing the core architecture. Capabilities are discovered and verified, never assumed. |
 | 3 | **Local-first** | Local models are the primary development engine and are preferred whenever they are suitable for the task. The application stays useful in Local Only mode. |
 | 4 | **Premium and cloud are optional** | Premium and cloud providers are optional, explicitly configured and explicitly permitted. Escalation to them never happens silently, and no paid usage (including API billing) is ever activated automatically. |
@@ -76,7 +76,7 @@ This is the target workflow. Most of it is planned; [Architecture](ARCHITECTURE.
 Premium AI is optional. When the user chooses to use Claude, the intended integration is the **official Claude Code CLI**, launched as a subprocess under the user's own login ([ADR-012](ARCHITECTURE_DECISIONS.md#adr-012-official-claude-code-cli-integration)):
 
 - CODER AI owns the CLI integration; **Claude Code owns authentication**. Users log in through Claude Code's own official flow.
-- Claude Code acts only as a **read-only reviewer**, not as an autonomous developer of the project ([D-003](ARCHITECTURE_DECISIONS.md#d-003-tool-and-data-boundary-for-official-cli-agents), [ADR-031](ADR-031-claude-code-reviewer-boundary.md), [ADR-032](ADR-032-claude-code-cli-adapter.md)). Phase 6.1 uses prompt-only review (Option A). If the CLI cannot be reliably restricted as required, the integration stays disabled.
+- Official CLI agents (Claude Code, OpenAI Codex, future Gemini CLI) act only as **read-only reviewers** unless a future ADR explicitly expands scope ([ADR-034](ADR-034-cli-first-external-agents.md)). Claude Code is governed by [D-003](ARCHITECTURE_DECISIONS.md#d-003-tool-and-data-boundary-for-official-cli-agents) / [ADR-031](ADR-031-claude-code-reviewer-boundary.md); Codex by [ADR-035](ADR-035-openai-codex-cli-adapter.md). If a CLI cannot be reliably restricted, its integration stays disabled.
 - CODER AI never asks for a Claude password and never reads, copies, exports or reuses Claude Code tokens, Keychain entries or internal authentication files ([ADR-013](ARCHITECTURE_DECISIONS.md#adr-013-no-credential-extraction-or-unofficial-authentication)).
 - CODER AI never turns a subscription login into API usage and never falls back to the Anthropic API automatically ([ADR-014](ARCHITECTURE_DECISIONS.md#adr-014-no-automatic-paid-api-fallback)).
 - Subscriptions such as Claude Pro are **not unlimited**. Usage limits (for example per session and per week) are set by the provider, can change, and cannot be bypassed, extended or reset by CODER AI. When Claude Code is unavailable, CODER AI continues with local models.

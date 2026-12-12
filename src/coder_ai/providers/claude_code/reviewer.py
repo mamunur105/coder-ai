@@ -11,15 +11,11 @@ from coder_ai.providers.claude_code.constants import EGRESS_DESTINATION, PROVIDE
 from coder_ai.providers.claude_code.invoke import run_review_cli
 from coder_ai.providers.claude_code.probe import ClaudeCliProbe, probe_claude_cli
 from coder_ai.providers.egress_gate import EgressApprover, EgressGate, EgressDenied, packet_from_text
-from coder_ai.review.base import ReviewAvailability, ReviewProvider, ReviewResult
+from coder_ai.review.base import ReviewAvailability, ReviewProvider, ReviewResult, ReviewerError
 from coder_ai.review.findings import ReviewFindings, ReviewParseError, parse_findings_payload
 from coder_ai.review.packet import ReviewPacket
 
 _COMPONENT = audit.actor("claude_code_reviewer")
-
-
-class ReviewerError(Exception):
-    """The reviewer could not complete."""
 
 
 class ClaudeCodeReviewer(ReviewProvider):
