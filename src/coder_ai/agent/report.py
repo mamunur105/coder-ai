@@ -19,8 +19,8 @@ from coder_ai.agent.schema import (
 )
 from coder_ai.agent.validator import validate_plan
 
-NOT_VERIFIED = ("Task states are set by you. CODER AI has not run, tested or verified any of "
-                "this work.")
+NOT_VERIFIED = ("Task states are set by you unless verification passed and CODER AI marked a "
+                "task completed. See verified_by_coder_ai in JSON output.")
 STATUS_LABELS = {PENDING: "pending", READY: "ready", IN_PROGRESS: "in progress",
                  BLOCKED: "blocked", COMPLETED: "completed (marked by you)", FAILED: "failed",
                  CANCELLED: "cancelled"}
@@ -187,4 +187,15 @@ def plan_json(plan: Plan) -> dict[str, Any]:
     """Return the plan with its validation, progress and order, as JSON-compatible data."""
     return {**plan.to_dict(), "validation": validate_plan(plan).to_dict(),
             "progress": progress(plan).to_dict(), "execution_order": execution_order(plan),
-            "verified_by_coder_ai": False}
+            "verified_by_coder_ai": _verified_by_coder_ai(plan)}
+
+
+def _verified_by_coder_ai(plan: Plan) -> bool:
+    """Return True when every completed task was finished by deterministic verification."""
+    from coder_ai.agent.schema import COMPLETED, SOURCE_VERIFICATION
+
+    completed = [task for task in plan.tasks if task.status == COMPLETED]
+    if not completed:
+        return False
+    return all(task.completion is not None and task.completion.by == SOURCE_VERIFICATION
+               for task in completed)

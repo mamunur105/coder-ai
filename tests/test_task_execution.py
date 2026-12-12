@@ -37,6 +37,19 @@ class TaskExecutionTests(AgentTestCase):
             "coder_ai.changesets.store.changesets_root", return_value=self.changeset_home)
         self._patch.start()
         self.addCleanup(self._patch.stop)
+        from coder_ai.tools.safe_command import CommandPlan
+
+        self._cmd_patch = unittest.mock.patch(
+            "coder_ai.agent.verification.run_planned",
+            return_value={"command": "pytest", "exit_code": 0, "stdout": "", "stderr": "",
+                          "output_truncated": False, "timed_out": False})
+        self._plan_patch = unittest.mock.patch(
+            "coder_ai.agent.verification.plan_command",
+            return_value=CommandPlan("pytest", ("pytest", "-q"), "pytest", False, 30.0))
+        self._cmd_patch.start()
+        self._plan_patch.start()
+        self.addCleanup(self._cmd_patch.stop)
+        self.addCleanup(self._plan_patch.stop)
 
     def _capability(self) -> Capability:
         return Capability("test-model:1b", CAP_VERIFIED, "test", "verified for tests")
@@ -51,7 +64,8 @@ class TaskExecutionTests(AgentTestCase):
         provider = OllamaProvider(client)
         registry = builtin_registry(plans.context.workspace)
         result = plans.run_task(
-            "T1", provider, "test-model:1b", registry, lambda _request: True, self._capability())
+            "T1", provider, "test-model:1b", registry, lambda _request: True, self._capability(),
+            verify=False)
         self.assertEqual(result.execution.status, EXEC_SUCCEEDED)
         self.assertEqual(result.execution.tool_calls, 1)
         self.assertTrue(result.execution.changeset_id.startswith("task-"))

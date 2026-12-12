@@ -609,7 +609,8 @@ class TaskStateAuditTests(AgentTestCase, Journaled):
         """start then done: one event each, with identifiers and states only."""
         plans = self.approved_plans()
         plans.task_action("start", "T1", "STARTED-CANARY")
-        plans.task_action("done", "T1", "NOTE-CANARY /Users/someone/private.py")
+        plans.task_action("done", "T1", "NOTE-CANARY /Users/someone/private.py",
+                           override_verification=True)
         events = self.task_events()
         self.assertEqual([(event["outcome"], event["metadata"]) for event in events], [
             ("succeeded", {"task": "T1", "action": "start", "from_status": "ready",
@@ -630,7 +631,7 @@ class TaskStateAuditTests(AgentTestCase, Journaled):
         plans = self.approved_plans()
         for task in ("T1", "T2"):
             plans.task_action("start", task)
-            plans.task_action("done", task)
+            plans.task_action("done", task, override_verification=True)
         self.assertEqual(self.task_events()[-1]["metadata"]["plan_status"],
                          plans.plan.status)
 

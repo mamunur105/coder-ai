@@ -271,6 +271,14 @@ CATALOGUE: dict[str, EventSpec] = {spec.type: spec for spec in (
     _spec("task.executed", Category.USER, Importance.CRITICAL, (Action.RUN,),
           {O.SUCCEEDED, O.FAILED, O.CANCELLED},
           {"task": str, "tool_calls": int, "changeset_id": str}, {ResourceKind.PLAN}),
+    _spec("task.verified", Category.USER, Importance.CRITICAL, (Action.VERIFY,),
+          {O.SUCCEEDED, O.FAILED, O.CANCELLED, O.REFUSED},
+          {"task": str, "checks": int, "passed": int,
+           "status": frozenset({"passed", "failed", "unavailable", "cancelled"})},
+          {ResourceKind.PLAN}),
+    _spec("task.verification_overridden", Category.APPROVAL, Importance.CRITICAL, (Action.APPROVE,),
+          {O.SUCCEEDED},
+          {"task": str, "note_length": int}, {ResourceKind.PLAN}),
 )}
 del O
 

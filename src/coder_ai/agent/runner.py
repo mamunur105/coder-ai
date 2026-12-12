@@ -54,6 +54,7 @@ class TaskRunResult:
     outcome: TurnOutcome | None
     execution: TaskExecution
     error: str | None = None
+    verification: Any | None = None
 
 
 def heal_interrupted_executions(plan: Plan) -> Plan:
@@ -95,7 +96,7 @@ def _task_prompt(task: Task) -> str:
         lines.append("Constraints:")
         lines.extend(f"- {item}" for item in task.constraints)
     if task.verification:
-        lines.append(f"Verification note (for later; not run automatically): {task.verification}")
+        lines.append(f"Planned verification (CODER AI runs this after tools): {task.verification}")
     if task.files:
         lines.append("Files in scope:")
         lines.extend(f"- {ref.describe()}" for ref in task.files)

@@ -34,6 +34,13 @@ EXEC_CANCELLED = "cancelled"
 EXEC_INTERRUPTED = "interrupted"
 EXEC_STATUSES = (EXEC_RUNNING, EXEC_SUCCEEDED, EXEC_FAILED, EXEC_CANCELLED, EXEC_INTERRUPTED)
 
+VERIF_RUNNING = "running"
+VERIF_PASSED = "passed"
+VERIF_FAILED = "failed"
+VERIF_UNAVAILABLE = "unavailable"
+VERIF_CANCELLED = "cancelled"
+VERIF_STATUSES = (VERIF_RUNNING, VERIF_PASSED, VERIF_FAILED, VERIF_UNAVAILABLE, VERIF_CANCELLED)
+
 PRIORITIES = ("high", "medium", "low")
 COMPLEXITIES = ("small", "medium", "large", "unknown")
 UNKNOWN = "unknown"
@@ -42,8 +49,9 @@ UNKNOWN = "unknown"
 SOURCE_USER = "user"        # you said it: a request, requirement or answer
 SOURCE_PROJECT = "project"  # found in the project index by CODER AI
 SOURCE_MODEL = "model"      # proposed by the local model; not confirmed
+SOURCE_VERIFICATION = "verification"  # deterministic checks passed (Phase 5.3)
 SOURCE_UNKNOWN = "unknown"
-SOURCES = (SOURCE_USER, SOURCE_PROJECT, SOURCE_MODEL, SOURCE_UNKNOWN)
+SOURCES = (SOURCE_USER, SOURCE_PROJECT, SOURCE_MODEL, SOURCE_VERIFICATION, SOURCE_UNKNOWN)
 SOURCE_LABELS = {SOURCE_USER: "from you", SOURCE_PROJECT: "project fact",
                  SOURCE_MODEL: "model proposal, not confirmed", SOURCE_UNKNOWN: "unknown"}
 
@@ -208,8 +216,71 @@ class TaskExecution:
 
 
 @dataclass(frozen=True)
+class VerificationCheckResult:
+    """One allowlisted command run during verification."""
+
+    command_id: str
+    exit_code: int | None
+    timed_out: bool
+    cancelled: bool
+    passed: bool
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "VerificationCheckResult":
+        """Rebuild from stored data."""
+        data = _object(data, "verification_check", ("command_id", "exit_code", "timed_out",
+                                                     "cancelled", "passed"))
+        exit_code = data.get("exit_code")
+        if exit_code is not None and (not isinstance(exit_code, int) or isinstance(exit_code, bool)):
+            raise PlanDataError("exit_code must be a whole number or null")
+        for flag in ("timed_out", "cancelled", "passed"):
+            if not isinstance(data[flag], bool):
+                raise PlanDataError(f"{flag} must be true or false")
+        return cls(
+            _text(data["command_id"], "command_id"),
+            exit_code,
+            data["timed_out"],
+            data["cancelled"],
+            data["passed"],
+        )
+
+
+@dataclass(frozen=True)
+class TaskVerification:
+    """Deterministic verification for one task attempt (Phase 5.3)."""
+
+    started_at: str
+    ended_at: str | None
+    status: str
+    checks: tuple[VerificationCheckResult, ...]
+    summary: str
+    overridden: bool
+    override_note: str | None
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "TaskVerification":
+        """Rebuild from stored data."""
+        data = _object(
+            data, "verification",
+            ("started_at", "ended_at", "status", "checks", "summary", "overridden"),
+            ("override_note",),
+        )
+        if not isinstance(data["overridden"], bool):
+            raise PlanDataError("verification overridden must be true or false")
+        return cls(
+            _text(data["started_at"], "started_at"),
+            _text(data.get("ended_at"), "ended_at", allow_none=True),
+            _choice(data["status"], "verification status", VERIF_STATUSES),
+            tuple(VerificationCheckResult.from_dict(item) for item in _list(data["checks"], "checks")),
+            _text(data["summary"], "verification summary"),
+            data["overridden"],
+            _text(data.get("override_note"), "override_note", allow_none=True),
+        )
+
+
+@dataclass(frozen=True)
 class Completion:
-    """Who marked a task done, when, and their note. CODER AI does not verify it."""
+    """Who marked a task done, when, and their note."""
 
     at: str
     by: str
@@ -219,7 +290,8 @@ class Completion:
     def from_dict(cls, data: Any) -> "Completion":
         """Rebuild from stored data."""
         data = _object(data, "completion", ("at", "by", "note"))
-        return cls(_text(data["at"], "completed at"), _choice(data["by"], "completed by", (SOURCE_USER,)),
+        return cls(_text(data["at"], "completed at"),
+                   _choice(data["by"], "completed by", (SOURCE_USER, SOURCE_VERIFICATION)),
                    _text(data["note"], "completion note"))
 
 
@@ -248,6 +320,7 @@ class Task:
     source: str = SOURCE_MODEL
     revision: int = 1
     execution: TaskExecution | None = None
+    verification_record: TaskVerification | None = None
 
     @property
     def number(self) -> int:
@@ -261,7 +334,8 @@ class Task:
                  "depends_on", "files", "required_information", "constraints",
                  "acceptance_criteria", "verification", "complexity", "created_at", "updated_at")
         data = _object(data, "task", names,
-                       ("status_reason", "completion", "source", "revision", "execution"))
+                       ("status_reason", "completion", "source", "revision", "execution",
+                        "verification_record"))
         task_id = _text(data["id"], "task id")
         if not TASK_ID.match(task_id):
             raise PlanDataError(f"invalid task id {task_id!r}")
@@ -287,6 +361,8 @@ class Task:
             revision=_int(data.get("revision", 1), "task revision"),
             execution=TaskExecution.from_dict(data["execution"])
             if data.get("execution") is not None else None,
+            verification_record=TaskVerification.from_dict(data["verification_record"])
+            if data.get("verification_record") is not None else None,
         )
 
 

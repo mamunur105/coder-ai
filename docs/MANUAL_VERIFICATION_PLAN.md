@@ -125,6 +125,16 @@ Read-only tools still record one `policy.allowed` event per call. Phase 4.3 adde
 4. With a model that failed the tool-call test (`coder models show`), `plan run` refuses before contacting the model.
 5. Cancel a long run (Ctrl+C if wired, or close the terminal) and confirm the execution is marked cancelled or failed, not succeeded.
 
+## 9. Phase 5.3 — deterministic verification
+
+**Not run.** Use an approved plan whose T1 verification text names `pytest` (or `run:pytest`). Windows and Linux are not verified.
+
+1. After a successful `coder plan run T1`, confirm the CLI reports verification status and, when pytest passes on your machine, T1 becomes `completed` without `plan task done`.
+2. Temporarily break a test or use a failing project; re-run. Verification fails and T1 stays `in_progress`. `plan task done T1` is refused.
+3. `coder plan task done T1 --override-verification` asks for confirmation; after approval, `coder audit list` includes `task.verification_overridden` (note length only, no note text).
+4. `coder plan verify T1` after fixing tests completes the task when checks pass; audit shows `task.verified` without command output.
+5. `coder plan run T1 --no-verify` leaves verification unrun; done without override remains refused.
+
 **6.0 Cloud egress gate (outline):**
 
 1. No outbound request to a non-local destination without a consent prompt (watch with a local proxy or `lsof -i`).

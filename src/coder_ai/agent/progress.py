@@ -16,6 +16,7 @@ from coder_ai.agent.schema import (
     READY,
     SOURCE_USER,
     TASK_STATUSES,
+    VERIF_PASSED,
     Completion,
     Event,
     Plan,
@@ -43,6 +44,19 @@ class PlanError(Exception):
 
 class TransitionError(PlanError):
     """Raised for a task status change that is not allowed."""
+
+
+def require_verification_or_override(task: Task, *, override: bool) -> None:
+    """Refuse marking a task done without passed verification unless override is set."""
+    if override:
+        return
+    record = task.verification_record
+    if record is None or record.status != VERIF_PASSED:
+        state = "not run" if record is None else record.status.replace("_", " ")
+        raise TransitionError(
+            f"{task.id} cannot be marked done: verification is {state}. "
+            f"Run `coder plan verify {task.id}` or use --override-verification after you "
+            "checked manually.")
 
 
 def record(plan: Plan, kind: str, detail: str) -> Plan:
@@ -90,7 +104,8 @@ def _require_approved(plan: Plan) -> None:
 
 
 def transition(plan: Plan, task_id: str, status: str, reason: str | None = None,
-               note: str = "") -> Plan:
+               note: str = "", *, completed_by: str = SOURCE_USER,
+               override_verification: bool = False) -> Plan:
     """Return the plan with one task moved to a new status, if that change is allowed."""
     _require_approved(plan)
     if status not in TASK_STATUSES:
@@ -114,7 +129,11 @@ def transition(plan: Plan, task_id: str, status: str, reason: str | None = None,
                                   "first (tasks are done one at a time)")
     if status in (BLOCKED, FAILED) and not (reason or "").strip():
         raise TransitionError(f"Say why {task.id} is {status}")
-    completion = Completion(now(), SOURCE_USER, note.strip()) if status == COMPLETED else None
+    if status == COMPLETED:
+        require_verification_or_override(task, override=override_verification)
+        completion = Completion(now(), completed_by, note.strip())
+    else:
+        completion = None
     plan = _set(plan, task, status=status, status_reason=(reason or "").strip() or None,
                 completion=completion)
     detail = f"{task.id} {task.status} -> {status}" + (f": {reason or note}" if reason or note else "")

@@ -151,11 +151,17 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("task_id", help="task id, for example T1")
     run.add_argument("--recover", action="store_true",
                      help="clear an interrupted run record before starting again")
+    run.add_argument("--no-verify", action="store_true",
+                     help="do not run deterministic verification after a successful run")
+    verify = plan_actions.add_parser("verify", help="re-run deterministic verification for a task")
+    verify.add_argument("task_id", help="task id, for example T1")
     task = plan_actions.add_parser("task", help="change a task's status yourself")
     task.add_argument("action", choices=("start", "done", "fail", "block", "unblock", "pause",
                                          "reopen", "cancel"))
     task.add_argument("task_id", help="a task ID such as T2")
     task.add_argument("note", nargs="?", default="", help="a note (required for fail and block)")
+    task.add_argument("--override-verification", action="store_true",
+                      help="mark done without passed verification (asks for confirmation)")
     priority = plan_actions.add_parser("priority", help="change a task's priority")
     priority.add_argument("task_id")
     priority.add_argument("level", choices=("high", "medium", "low"))
@@ -930,9 +936,13 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
 
             result = plans.run_task(
                 args.task_id, provider, provider.model, registry, cli_approve, capability,
-                recover=args.recover)
+                recover=args.recover, verify=not args.no_verify)
+            task_after = result.plan.task(result.task_id)
+            exit_ok = result.execution.status == "succeeded"
+            if result.verification is not None:
+                exit_ok = exit_ok and result.verification.status == "passed"
             if as_json:
-                print(json_text({
+                payload = {
                     "task": result.task_id,
                     "execution": {
                         "status": result.execution.status,
@@ -941,17 +951,55 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
                         "summary": result.execution.summary,
                     },
                     "error": result.error,
-                }))
+                }
+                if result.verification is not None:
+                    payload["verification"] = {
+                        "status": result.verification.status,
+                        "summary": result.verification.summary,
+                        "checks": len(result.verification.checks),
+                    }
+                if task_after is not None:
+                    payload["task_status"] = task_after.status
+                print(json_text(payload))
             else:
                 print(f"{result.task_id} run {result.execution.status} "
                       f"({result.execution.tool_calls} tool calls).")
                 if result.execution.summary:
                     _print_report(result.execution.summary)
+                if result.verification is not None:
+                    print(f"Verification: {result.verification.status} — "
+                          f"{result.verification.summary}")
+                    if task_after is not None and task_after.status == "completed":
+                        print(f"{result.task_id} marked completed after verification passed.")
                 if result.error:
                     _print_report(result.error, file=sys.stderr)
-            return 0 if result.execution.status == "succeeded" else 1
+            return 0 if exit_ok else 1
+        elif action == "verify":
+            result = plans.verify_task(args.task_id)
+            task_after = result.plan.task(result.task_id)
+            if as_json:
+                print(json_text({
+                    "task": result.task_id,
+                    "verification": {
+                        "status": result.verification.status,
+                        "summary": result.verification.summary,
+                        "checks": len(result.verification.checks),
+                    },
+                    "task_status": task_after.status if task_after else None,
+                }))
+            else:
+                print(f"{result.task_id} verification {result.verification.status}: "
+                      f"{result.verification.summary}")
+                if task_after is not None and task_after.status == "completed":
+                    print(f"{result.task_id} marked completed.")
+            return 0 if result.verification.status == "passed" else 1
         elif action == "task":
-            _print_report(format_task(plans.task_action(args.action, args.task_id, args.note)))
+            if args.action == "done" and args.override_verification and not as_json:
+                if not _confirm("Mark done without passed verification? This is recorded."):
+                    return 1
+            _print_report(format_task(plans.task_action(
+                args.action, args.task_id, args.note,
+                override_verification=args.override_verification)))
         elif action == "priority":
             _print_report(format_task(plans.set_priority(args.task_id, args.level), detail=False))
         elif action == "remove":

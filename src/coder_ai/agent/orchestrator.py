@@ -106,10 +106,11 @@ class PlanOrchestrator:
         if self.context.available:
             with self._lock:
                 from coder_ai.agent.runner import heal_interrupted_executions
+                from coder_ai.agent.verification import heal_interrupted_verifications
 
                 plan = self.store.active(self.project_id)
                 if plan is not None:
-                    healed = heal_interrupted_executions(plan)
+                    healed = heal_interrupted_verifications(heal_interrupted_executions(plan))
                     plan = self._save(healed) if healed is not plan else healed
                 self.plan = plan
         return self.plan
@@ -298,9 +299,11 @@ class PlanOrchestrator:
         detail = f"{'Rejected' if status == PLAN_REJECTED else 'Cancelled'} by you" + (f": {reason}" if reason else "")
         return self._save(record(replace(plan, status=status), status, detail))
 
-    def task_action(self, action: str, task_id: str, text: str = "") -> Task:
-        """Change a task's status as you say; CODER AI never marks work done by itself.
+    def task_action(self, action: str, task_id: str, text: str = "",
+                    *, override_verification: bool = False) -> Task:
+        """Change a task's status as you say.
 
+        Marking done requires passed verification unless override_verification is set (audited).
         The change is recorded in the audit journal (task.state_changed) after it is saved.
         """
         if action not in TASK_ACTIONS:
@@ -316,7 +319,20 @@ class PlanOrchestrator:
         text = clean_text(text, MAX_NOTE_CHARS)
         status = TASK_ACTIONS[action]
         if status == COMPLETED:
-            plan = transition(plan, task.id, status, note=text)
+            if override_verification:
+                from coder_ai.agent.verification import audit_override
+                from dataclasses import replace as dc_replace
+
+                audit_override(plan, task.id, text)
+                stamped = task.verification_record
+                if stamped is not None:
+                    stamped = dc_replace(stamped, overridden=True, override_note=text.strip() or None)
+                    plan = dc_replace(plan, tasks=tuple(
+                        dc_replace(task, verification_record=stamped) if item.id == task.id else item
+                        for item in plan.tasks))
+                    task = plan.task(task.id) or task
+            plan = transition(plan, task.id, status, note=text,
+                              override_verification=override_verification)
         else:
             plan = transition(plan, task.id, status, reason=text or None)
         self._save(plan)
@@ -404,9 +420,14 @@ class PlanOrchestrator:
         *,
         recover: bool = False,
         cancel: threading.Event | None = None,
+        verify: bool = True,
     ) -> Any:
         """Run one task with tools; saves the plan and returns TaskRunResult."""
+        from dataclasses import replace as dc_replace
+
         from coder_ai.agent.runner import run_task as execute_task
+        from coder_ai.agent.schema import EXEC_SUCCEEDED
+        from coder_ai.agent.verification import verify_task
 
         if recover:
             task = self._active().task(task_id)
@@ -423,5 +444,20 @@ class PlanOrchestrator:
         result = execute_task(
             self._active(), task_id, self.context, provider, model, registry, approver,
             capability, recover=recover, cancel=cancel)
+        plan = result.plan
+        verification = None
+        if (verify and result.execution.status == EXEC_SUCCEEDED
+                and not (cancel and cancel.is_set())):
+            verified = verify_task(plan, task_id, self.context.workspace, cancel=cancel)
+            plan = verified.plan
+            verification = verified.verification
+        plan = self._save(plan)
+        return dc_replace(result, plan=plan, verification=verification)
+
+    def verify_task(self, task_id: str, *, cancel: threading.Event | None = None) -> Any:
+        """Re-run deterministic verification for one task."""
+        from coder_ai.agent.verification import verify_task as run_verify
+
+        result = run_verify(self._active(), task_id, self.context.workspace, cancel=cancel)
         self._save(result.plan)
         return result

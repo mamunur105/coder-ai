@@ -113,6 +113,8 @@ coder plan [status]    # progress, dependencies and the next task (add --json)
 coder plan approve     # approve the draft after reviewing it (asks first)
 coder plan run T1          # run one approved task with tools (needs a tool-capable model)
 coder plan run T1 --recover  # clear an interrupted run record, then retry
+coder plan run T1 --no-verify  # skip deterministic checks after the run
+coder plan verify T1       # re-run allowlisted checks; completes the task when they pass
 coder plan task done T1 "tests pass"  # mark a task as you work through it
 coder plan replan "also export JSON"  # revise the plan; finished tasks are kept
 coder audit [status]  # where the audit journal is, its head and health
@@ -596,7 +598,7 @@ Every fact in a plan is labelled by where it came from: **from you**, a **projec
 | `failed` | You marked it failed with a reason; `reopen` makes it ready again |
 | `cancelled` | Cancelled by you or by a revision (final, kept as history) |
 
-Only you change task states (`plan task start|done|fail|block|unblock|pause|reopen|cancel ID [NOTE]`, or `/plan start T1` in the terminal), and only after the plan is approved. Starting or finishing a task whose dependencies are not completed is refused. CODER AI does not run, test or verify any task: reports say so, and the JSON output has `"verified_by_coder_ai": false`. The plan is completed once every task is completed or cancelled. `plan next` shows the next ready task in dependency order (then priority); `plan status` reports the request, task counts, order, tasks that do not depend on each other, assumptions, open questions, the verification strategy and the next task. In the terminal, a line under the context status shows the active plan, its state, progress and next task.
+Only you change most task states (`plan task start|done|fail|…`), and only after the plan is approved. After `plan run`, CODER AI runs allowlisted verification commands from the task's verification step; when they pass, the task is marked completed automatically (`verified_by_coder_ai` in JSON). `plan task done --override-verification` marks done without a pass (recorded in the audit journal). Starting or finishing a task whose dependencies are not completed is refused. The plan is completed once every task is completed or cancelled. `plan next` shows the next ready task in dependency order (then priority); `plan status` reports the request, task counts, order, tasks that do not depend on each other, assumptions, open questions, the verification strategy and the next task. In the terminal, a line under the context status shows the active plan, its state, progress and next task.
 
 ### Replanning
 

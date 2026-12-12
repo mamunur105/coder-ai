@@ -16,7 +16,7 @@ Phase 2.8 plans and tracks tasks but does not run them. Phase 4 delivered writes
 4. **Execution path:** `ToolSession` / `ToolExecutor` only; same policy, approvals and protected-run audit as chat tools. When a task run sets an audit correlation, `ToolSession.run_turn` keeps it (chat turns that do not set one still get a fresh correlation id).
 5. **Correlation / changeset:** Each run uses audit `correlation_id` `task-{task_id}-{run_id}` (fits audit token limits). All writes in that run share one changeset; manifest stores `plan_id`, `task_id`, `run_id`.
 6. **Persistence:** `Task.execution` holds the latest run (`running`, `succeeded`, `failed`, `cancelled`, `interrupted`). A run stuck `running` after restart becomes `interrupted` and blocks further runs until cleared via `coder plan run --recover TASK`.
-7. **Task status:** Running sets `in_progress` when starting from `ready`. End state does not auto-complete the task (verification is 5.3); the person still marks `done` / `fail`.
+7. **Task status:** Running sets `in_progress` when starting from `ready`. Auto-completion when verification passes is Phase 5.3 ([ADR-029](ADR-029-deterministic-task-verification.md)).
 8. **Audit:** `task.executed` (critical) with task id, tool-call count, changeset id; never paths or model text.
 9. **CLI:** `coder plan run TASK` with optional `--recover`. Tool approvals use the same one-call policy with a simple terminal prompt.
 
@@ -24,4 +24,4 @@ Phase 2.8 plans and tracks tasks but does not run them. Phase 4 delivered writes
 
 - Default `qwen2.5-coder:7b` still cannot run tasks until a tool-capable model is selected.
 - Rollback groups AI edits from a task via the shared changeset id.
-- Deterministic verification (5.3) is not part of this phase.
+- Deterministic verification is implemented in Phase 5.3 (ADR-029).

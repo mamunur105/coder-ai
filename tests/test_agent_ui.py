@@ -47,9 +47,9 @@ class PlanUITests(ContextUITestCase):
             text = self.log_text(app)
             status = self.plan_status(app)
         self.assertIn("Plan approved by you", text)
-        self.assertIn("has not run, tested or verified", text)
-        self.assertIn("1/2 done", status)
-        self.assertIn("next: T2", status)
+        self.assertIn("cannot be marked done: verification is not run", text)
+        self.assertIn("0/2 done", status)
+        self.assertIn("next: T1", status)
         self.assertEqual(app.context.session.turns, [])
         self.assertIsNone(client.requests[0]["tools"])
 

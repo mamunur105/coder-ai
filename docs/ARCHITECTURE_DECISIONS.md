@@ -36,6 +36,7 @@
 | [ADR-026](ADR-026-safe-command-execution.md) | Safe allowlisted command execution (separate file) | Implemented (Phase 4.5), 2026-12-12; automated tests on macOS; manual checks and Windows/Linux pending |
 | [ADR-027](ADR-027-changesets-and-rollback.md) | Changesets, snapshots and rollback without Git (separate file) | Implemented (Phase 4.4), 2026-12-12; automated tests on macOS; manual checks and Windows/Linux pending |
 | [ADR-028](ADR-028-task-execution-engine.md) | Task execution engine (one plan task, changeset correlation) | Implemented (Phase 5.2), 2026-12-12; automated tests on macOS; manual checks and Windows/Linux pending; 5.1 blocked by D-001 |
+| [ADR-029](ADR-029-deterministic-task-verification.md) | Deterministic task verification and completion gate | Implemented (Phase 5.3), 2026-12-12; automated tests on macOS; manual checks and Windows/Linux pending |
 | [D-001](#d-001-non-native-tool-calling-models) | Non-native tool-calling models | **PENDING USER APPROVAL** |
 | [D-002](#d-002-credential-storage) | Credential storage | **Decided** 2026-12-11: OS credential store first, `CODER_AI_<PROVIDER>_API_KEY` as fallback only when no key is stored. Verified on the real macOS Keychain; Windows and Linux pending |
 | [D-003](#d-003-tool-and-data-boundary-for-official-cli-agents) | Tool and data boundary for official CLI agents such as Claude Code | **PROPOSED RESOLUTION** (read-only reviewer); pending final approval |
@@ -154,7 +155,7 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
 
 ### ADR-016: Independent verification and definition of done
 
-- **Status:** Accepted, 2026-12-01. Refines vision requirement 10 and the orchestration flow. Not yet implemented (Phases 5.3, 8).
+- **Status:** Accepted, 2026-12-01. Task-level deterministic verification is implemented in Phase 5.3 ([ADR-029](ADR-029-deterministic-task-verification.md)); independent AI review remains Phase 8.
 - **Decision:**
   - The AI that implemented a change is never the sole authority that it is correct. Successful command execution is not task completion.
   - A task counts as complete only when:

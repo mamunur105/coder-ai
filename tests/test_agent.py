@@ -344,11 +344,11 @@ class ProgressTests(unittest.TestCase):
         plan = self.approved()
         self.assertEqual([task.status for task in plan.tasks], [READY, PENDING])
         plan = transition(plan, "t1", IN_PROGRESS)
-        plan = transition(plan, "T1", COMPLETED, note="tests pass")
+        plan = transition(plan, "T1", COMPLETED, note="tests pass", override_verification=True)
         self.assertEqual(plan.task("T1").completion.by, SOURCE_USER)
         self.assertEqual(plan.task("T2").status, READY)
         self.assertEqual(progress(plan).percent, 50)
-        plan = transition(plan, "T2", COMPLETED)
+        plan = transition(plan, "T2", COMPLETED, override_verification=True)
         self.assertEqual(plan.status, PLAN_COMPLETED)
 
     def test_invalid_transitions(self) -> None:
@@ -362,7 +362,7 @@ class ProgressTests(unittest.TestCase):
             transition(plan, "T1", BLOCKED)
         with self.assertRaises(TransitionError):
             transition(plan, "T9", IN_PROGRESS)
-        plan = transition(plan, "T1", COMPLETED)
+        plan = transition(plan, "T1", COMPLETED, override_verification=True)
         with self.assertRaises(TransitionError):
             transition(plan, "T1", READY)
         two = transition(self.approved(), "T1", IN_PROGRESS)
@@ -477,14 +477,14 @@ class OrchestratorTests(AgentTestCase):
         plans = self.approved()
         self.assertEqual(plans.next_task().id, "T1")
         plans.task_action("start", "T1")
-        plans.task_action("done", "T1", "unit tests pass")
+        plans.task_action("done", "T1", "unit tests pass", override_verification=True)
         with self.assertRaises(PlanError):
             plans.task_action("unblock", "T2")
         plans.task_action("block", "T2", "waiting for the API spec")
         self.assertEqual(plans.next_task(), None)
         text = format_status(plans.plan)
         for part in ("2 total, 1 completed", "1 blocked", "T1 [completed (marked by you)]",
-                     "has not run, tested or verified"):
+                     "Task states are set by you unless verification passed"):
             self.assertIn(part, text)
         self.assertIn("1/2 done · 1 blocked", status_line(plans.plan))
         data = plan_json(plans.plan)
@@ -561,7 +561,7 @@ class ReplanTests(AgentTestCase):
         """Finished tasks survive, removed tasks are cancelled and new ones get free IDs."""
         reply = model_reply([model_task(1), model_task(2, ["T1"]), model_task(3, ["T1"])])
         plans = self.approved(reply)
-        plans.task_action("done", "T1", "done")
+        plans.task_action("done", "T1", "done", override_verification=True)
         plans.add_requirement("Keep the existing API")
         revised = model_reply([
             model_task(1, title="Rewrite everything"),          # finished: ignored
@@ -660,7 +660,8 @@ class PlanCliTests(AgentTestCase):
         code, _, errors = self.run_cli("plan", "task", "start", "T2")
         self.assertEqual(code, 1)
         self.assertIn("depends on T1", errors)
-        self.run_cli("plan", "task", "done", "T1", "tests pass")
+        with mock.patch("coder_ai.cli._confirm", return_value=True):
+            self.run_cli("plan", "task", "done", "T1", "tests pass", "--override-verification")
         code, text, _ = self.run_cli("plan", "status", "--json")
         data = json.loads(text)
         self.assertEqual(data["progress"]["completed"], 1)
