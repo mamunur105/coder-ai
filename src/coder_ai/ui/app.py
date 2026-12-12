@@ -32,6 +32,7 @@ from coder_ai.config.settings import Settings
 from coder_ai.context.limits import ContextOverflow, estimate_tokens
 from coder_ai.context.manager import ContextManager
 from coder_ai.context.report import format_changes, format_project, format_session
+from coder_ai import audit
 from coder_ai.model_registry import ModelRefused, ModelRegistry
 from coder_ai.providers import ChatProvider, create_provider
 from coder_ai.providers.base import ProviderError, StreamEnd, StreamInterrupted, TextDelta
@@ -357,7 +358,7 @@ class CoderApp(App):
         return f"AI ({self.provider.model})" if self.provider.model else "AI"
 
     def status_line(self, state: str = "") -> str:
-        """Build the status text from the configured model and supervisor."""
+        """Build the status text from the configured model, supervisor and audit journal."""
         if self.provider.model:
             local = f"Local AI: {self.provider.model}"
             if state:
@@ -365,7 +366,39 @@ class CoderApp(App):
         else:
             local = "Local AI: Not configured"
 
-        return clean_lines(f"● {local}  |  External Supervisor: {self.supervisor_status}")
+        line = f"● {local}  |  External Supervisor: {self.supervisor_status}"
+        recording = audit.get_journal().status()
+        if recording.blocked:
+            line += "  |  Audit: unavailable, protected actions blocked"
+        elif recording.available is False:
+            line += "  |  Audit: unavailable"
+        return clean_lines(line)
+
+    # Audit journal ---------------------------------------------------------------
+
+    def _audit_notice(self, notice: audit.AuditNotice) -> None:
+        """Show an audit notice from any thread, without blocking the caller."""
+        if threading.get_ident() == getattr(self, "_thread_id", None):
+            self._show_audit_notice(notice)
+        else:
+            try:
+                self.call_from_thread(self._show_audit_notice, notice)
+            except RuntimeError:
+                pass  # The app is not running (or is shutting down); status still shows it.
+
+    def _show_audit_notice(self, notice: audit.AuditNotice) -> None:
+        """Write the notice in the conversation and refresh the status line."""
+        style = "bold red" if notice.level == "error" else "yellow"
+        self._note(f"Audit: {notice.message}", style)
+        try:
+            self.query_one("#status", Static).update(self.status_line())
+        except Exception:  # The status widget may already be gone during shutdown.
+            pass
+
+    def _record_lifecycle(self, type_: str) -> None:
+        """Record that the terminal UI started or stopped (a diagnostic event)."""
+        audit.get_journal().record(audit.AuditEvent(
+            type_, audit.Outcome.SUCCEEDED, audit.actor("tui"), metadata={"interface": "tui"}))
 
     def compose(self) -> ComposeResult:
         """Build the terminal interface widgets."""
@@ -422,7 +455,12 @@ class CoderApp(App):
         yield Footer()
 
     def on_mount(self) -> None:
-        """Display the initial welcome message."""
+        """Display the initial welcome message and start reporting audit problems."""
+        journal = audit.get_journal()
+        if self.context is not None:
+            journal.project_id = audit.project_ref(self.context.project_id)
+        journal.add_listener(self._audit_notice)
+        self._record_lifecycle("app.started")
         conversation = self.query_one("#conversation", RichLog)
 
         conversation.write("[bold green]Welcome to CODER AI![/bold green]")
@@ -621,25 +659,43 @@ class CoderApp(App):
         self.push_screen(ConfirmScreen(f"Switch this session to {model}?", details),
                          functools.partial(self._finish_switch, descriptor))
 
+    def _record_switch(self, descriptor: ModelDescriptor, outcome: audit.Outcome,
+                       problem: str | None = None) -> None:
+        """Record a session model switch, declined or failed attempt (a normal event)."""
+        model = audit.identifier(descriptor.ref.model_id)
+        provider_id = descriptor.ref.provider_id
+        audit.get_journal().record(audit.AuditEvent(
+            "model.session_switched", outcome, audit.USER,
+            resource=audit.Resource(audit.ResourceKind.MODEL, model),
+            provider=audit.ProviderIdentity(provider_id if audit.is_provider_id(provider_id)
+                                            else "unknown", model),
+            error=audit.ErrorSummary("switch_failed", problem) if problem else None,
+            metadata={"previous_model": audit.identifier(self.provider.model)}))
+
     def _finish_switch(self, descriptor: ModelDescriptor, confirmed: bool | None) -> None:
         """Switch to a new provider instance for the model, if confirmed and nothing is running."""
         self._switching = False
         model = descriptor.ref.model_id
         if not confirmed:
+            self._record_switch(descriptor, audit.Outcome.CANCELLED)
             self._note("The model was not changed.", "cyan")
             return
         busy = self._busy()
         if busy:
+            self._record_switch(descriptor, audit.Outcome.FAILED, busy)
             self._note(f"The model was not changed: {busy}.")
             return
         try:
             provider = create_provider(dataclasses.replace(self.settings, model=model))
         except ProviderError as error:
+            self._record_switch(descriptor, audit.Outcome.FAILED, str(error))
             self._note(f"The model was not changed: {error}")
             return
         if provider.info.id != descriptor.ref.provider_id or provider.model != model:
+            self._record_switch(descriptor, audit.Outcome.FAILED, "provider mismatch")
             self._note("The model was not changed: the new provider does not match.")
             return
+        self._record_switch(descriptor, audit.Outcome.SUCCEEDED)
         # A new instance, never a changed live one; tools stay off until the new check passes.
         self.provider = provider
         self.settings = dataclasses.replace(self.settings, model=model)
@@ -662,6 +718,14 @@ class CoderApp(App):
             self.call_from_thread(self._update_context_status)
 
     def handle_command(self, text: str) -> None:
+        """Run a context command; one whose audit record cannot be written is not done."""
+        try:
+            self._handle_command(text)
+        except audit.AuditUnavailable as error:
+            self._note(f"Not done: {error}", "bold red")
+            self.query_one("#status", Static).update(self.status_line())
+
+    def _handle_command(self, text: str) -> None:
         """Run a context command typed into the prompt."""
         command, _, argument = text.partition(" ")
         command = command.lower()
@@ -1051,6 +1115,9 @@ class CoderApp(App):
 
     def on_unmount(self) -> None:
         """Cancel any streaming answer, running turn or planning so workers can finish."""
+        journal = audit.get_journal()
+        journal.remove_listener(self._audit_notice)
+        self._record_lifecycle("app.stopped")
         if self._chat_worker is not None:
             self._chat_worker.cancel()
         if self._plan_cancel is not None:

@@ -156,10 +156,19 @@ class ContextManager:
         self._save_session()
 
     def clear_session(self) -> None:
-        """Forget the current conversation's messages and notes."""
-        self.session.clear()
-        self.resumed = False
-        self._save_session()
+        """Forget the current conversation's messages and notes (an audited deletion).
+
+        Raises AuditUnavailable, changing nothing, if the deletion cannot be recorded first.
+        """
+        from coder_ai import audit
+        from coder_ai.audit import ResourceKind
+        from coder_ai.context.store import deletion
+
+        with audit.get_journal().critical(deletion("session", self.project_id,
+                                                   ResourceKind.SESSION)):
+            self.session.clear()
+            self.resumed = False
+            self._save_session()
 
     def set_task(self, text: str) -> None:
         """Set the active task."""

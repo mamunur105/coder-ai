@@ -60,14 +60,20 @@ def check_tool_calling(client: OllamaClient, name: str) -> tuple[str, str]:
     return result.status, result.reason
 
 
-def _inference(client: OllamaClient, name: str) -> tuple[bool, float | None, str | None, str | None]:
-    """Run one tiny local prompt; return ok, latency, reply and error."""
+def _inference(client: OllamaClient, name: str, build: str | None = None
+               ) -> tuple[bool, float | None, str | None, str | None]:
+    """Run one tiny local prompt (recorded in the audit journal); return ok, latency, reply
+    and error. build is the digest Ollama already reported for the model, if any."""
+    from coder_ai.providers.audited import invocation
+
     started = time.perf_counter()
-    try:
-        message = client.chat_once([{"role": "user", "content": INFERENCE_PROMPT}],
-                                   options=INFERENCE_OPTIONS, model=name)
-    except _ERRORS as error:
-        return False, None, None, f"The test prompt failed: {error}"
+    with invocation("ollama", name, "setup_check", build=build, messages=1) as call:
+        try:
+            message = client.chat_once([{"role": "user", "content": INFERENCE_PROMPT}],
+                                       options=INFERENCE_OPTIONS, model=name)
+        except _ERRORS as error:
+            call.fail(error)
+            return False, None, None, f"The test prompt failed: {error}"
     latency = round(time.perf_counter() - started, 2)
     reply = str(message.get("content") or "").strip()
     if not reply:
@@ -105,7 +111,7 @@ def verify_model(
     if completion is False:
         problems.append(f"{name} does not support text generation.")
 
-    inference_ok, latency, reply, error = _inference(client, model.name)
+    inference_ok, latency, reply, error = _inference(client, model.name, model.digest)
     if error:
         problems.append(error)
 

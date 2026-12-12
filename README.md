@@ -48,6 +48,7 @@ These version-controlled documents are the source of truth for the project. Read
 - Context budget: requests are fitted to the model's real context window, and the UI says what did not fit
 - Planning: the local model turns a development request into a reviewable plan of small tasks with dependencies, acceptance criteria and verification steps; CODER AI validates it, keeps it a draft until you approve it, and tracks the task states you set (`coder plan`, `/plan`). Planning never edits files or runs anything
 - Configurable Ollama host and model, stored outside the repository
+- Audit journal: a local, append-only record of model requests, tool calls, approvals and protected changes, without prompts, code or credentials (`coder audit`; see [Audit journal](#audit-journal))
 - Provider selection (`coder provider`, `/provider`); Ollama is the default and currently the only provider. Provider API keys can be kept only in the operating system's credential store, never in the config file (`coder provider key`)
 
 ### Planned
@@ -111,6 +112,12 @@ coder plan [status]    # progress, dependencies and the next task (add --json)
 coder plan approve     # approve the draft after reviewing it (asks first)
 coder plan task done T1 "tests pass"  # mark a task as you work through it
 coder plan replan "also export JSON"  # revise the plan; finished tasks are kept
+coder audit [status]  # where the audit journal is, its head and health
+coder audit verify     # check the journal's hash chain (exit 1 on a problem)
+coder audit list [--limit N] [--type T] [--outcome O]  # recent events, newest first
+coder audit export FILE  # write a verifiable copy (never overwrites)
+coder audit archive    # keep the journal and start a linked new one (asks first)
+coder audit resolve    # record unknown outcomes of interrupted protected actions (asks first)
 coder            # open the interactive terminal (coder-ai does the same)
 coder --version
 coder --help
@@ -243,6 +250,17 @@ An optional `[context]` table limits how much context CODER AI sends (see [Conte
 # max_tokens = 4096        # never use more than this many tokens per request
 # response_tokens = 1024   # tokens kept free for the model's answer
 ```
+
+## Audit journal
+
+CODER AI records what it does and what you decide in a local, append-only journal: model requests (counts, token usage and the model build when known, not content), tool calls and the status of their results, approvals and denials, plan decisions, task states you set, deletions of saved context or plans, creation of the config file, configuration and API-key changes (never the key), refused remote models or unsafe Git repositories, and which `coder` command ran. It never records prompts, answers, file contents, code, tool input or output, command arguments, credentials or absolute paths, and it never leaves your computer.
+
+- **Where:** `~/Library/Application Support/coder-ai/audit/journal.sqlite3` on macOS (the user data folder on other systems), readable only by you. `coder audit status` shows the path.
+- **Always on:** there is no option to switch it off. Protected actions (approving a tool or plan, changing the configuration or an API key, deleting saved context or plans, downloading a model) are **not performed** if they cannot be recorded first. Other events that cannot be recorded produce a warning, and the terminal UI's status line shows `Audit: unavailable`.
+- **Interrupted protected actions:** if a protected action ran but its result could not be recorded (or CODER AI was stopped in the middle of it), CODER AI cannot know whether it happened. Every CODER AI process then refuses protected actions, even after a restart. `coder audit status` lists the affected actions. Check each one yourself, then run `coder audit resolve`, which records their outcome as unknown and allows protected actions again; nothing is deleted. A protected action still running in another window (such as a model download) also holds others back until it finishes.
+- **Integrity:** each event is linked to the previous one by a SHA-256 hash. `coder audit verify` finds edited, missing, reordered or duplicated events. It is tamper-evident, not tamper-proof: it cannot find the removal of the newest events, a complete rewrite or a deleted file. To guard against that, note the head shown by `status` or keep an export (`coder audit export FILE`; check it later with `coder audit verify --export FILE`).
+- **Size:** nothing is deleted automatically. `coder audit archive` moves the current journal, unchanged, into the `archive` folder and starts a new one linked to it. Other CODER AI windows can stay open: they wait briefly and then write to the new journal; if one keeps the journal busy for more than 5 seconds, nothing is archived and you can try again. Delete old archives yourself if you no longer need them.
+- **Platforms:** tested on macOS. Windows and Linux have not been verified yet.
 
 ## Hardware detection
 

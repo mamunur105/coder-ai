@@ -191,6 +191,45 @@ def build_parser() -> argparse.ArgumentParser:
     key_remove.add_argument("name", help="the provider")
     key_remove.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     key_actions.add_parser("status", help="check whether secure credential storage is available")
+
+    audit_group = commands.add_parser(
+        "audit",
+        help="check, list, export or archive the local audit journal",
+        description="CODER AI records what it does and what you decide (model and tool calls, "
+                    "approvals, configuration, credential and deletion events) in a local, "
+                    "append-only journal. It never records prompts, answers, file contents, "
+                    "tool input or output, command arguments, credentials or absolute paths, and "
+                    "it never leaves this computer. The journal is tamper-evident, not "
+                    "tamper-proof: verification finds edited, missing, reordered or duplicated "
+                    "events, but not the removal of the newest events or a complete rewrite.",
+        epilog="Without an action, shows the status. There is no way to switch auditing off.",
+    )
+    audit_actions = audit_group.add_subparsers(dest="audit_action", metavar="ACTION")
+    audit_actions.add_parser("status", help="show the journal's location, size, head and health")
+    audit_verify = audit_actions.add_parser(
+        "verify", help="check the journal's integrity and hash chain (exit 1 if a problem is found, "
+                       "2 if it cannot be read)")
+    audit_verify.add_argument("--export", metavar="FILE", dest="export_file",
+                              help="verify an exported file instead of the journal")
+    audit_list = audit_actions.add_parser("list", help="show recent events, newest first")
+    audit_list.add_argument("--limit", type=int, default=20,
+                            help="maximum number of events (default 20, at most 1000)")
+    audit_list.add_argument("--type", dest="event_type", help="only this event type, e.g. "
+                                                              "config.changed")
+    audit_list.add_argument("--category", help="only this category, e.g. security")
+    audit_list.add_argument("--outcome", help="only this outcome, e.g. refused")
+    audit_list.add_argument("--project", help="only this project ID (see `coder context show`)")
+    audit_list.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    audit_export = audit_actions.add_parser(
+        "export", help="write a verifiable JSON Lines copy to a new file (never overwrites)")
+    audit_export.add_argument("path", help="the new file to create")
+    audit_archive = audit_actions.add_parser(
+        "archive", help="verify, keep the journal in the archive folder and start a linked new one")
+    audit_archive.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    audit_resolve = audit_actions.add_parser(
+        "resolve", help="record that protected actions left without an outcome have an unknown "
+                        "outcome, which lifts the block on protected actions")
+    audit_resolve.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     return parser
 
 
@@ -210,6 +249,9 @@ def _context_manager():
         _print_report(f"Project context is off: {manager.unavailable_reason}")
         return None, 1
     manager.load()
+    from coder_ai import audit
+
+    audit.get_journal().project_id = audit.project_ref(manager.project_id)
     return manager, 0
 
 
@@ -429,6 +471,301 @@ def run_provider(action: str | None, args: argparse.Namespace) -> int:
     return 2  # pragma: no cover - argparse rejects unknown actions
 
 
+def _home_relative(path: Path) -> str:
+    """Return path with the home folder shown as ~, for display only."""
+    try:
+        return str(Path("~") / path.relative_to(Path.home()))
+    except ValueError:
+        return str(path)
+
+
+def _report_problems(report, limit: int = 10) -> None:
+    """Print a verification report's problems and warnings."""
+    for problem in report.problems[:limit]:
+        where = f"event {problem.seq}: " if problem.seq is not None else ""
+        _print_report(f"  - {where}{problem.kind}: {problem.detail}")
+    if report.problem_count > limit:
+        _print_report(f"  ... and {report.problem_count - limit} more.")
+    for warning in report.warnings[:limit]:
+        _print_report(f"  Warning: {warning}")
+
+
+LIMITS_NOTE = ("The hash chain finds edited, missing (in the middle), reordered or duplicated "
+               "events. It cannot find the removal of the newest events or a complete rewrite of "
+               "the file: compare the head with one you noted or exported earlier.")
+
+
+def run_audit(action: str | None, args: argparse.Namespace) -> int:
+    """Show, verify, list, export, archive or resolve the audit journal.
+
+    Exit codes: 0 done (or verified), 1 an integrity problem was found or the action was
+    refused or declined, 2 the journal (or export) is unavailable or unreadable, or a filter
+    is invalid. Nothing is ever deleted.
+    """
+    from coder_ai import audit
+    from coder_ai.audit import JournalBlocked, JournalError, JournalUnavailable, verify_export
+    from coder_ai.audit.events import CATALOGUE, Category, Outcome
+    from coder_ai.audit.sqlite_store import ExportError
+
+    journal = audit.get_journal()
+    store = journal.store
+    action = action or "status"
+    try:
+        if action == "status":
+            return _audit_status(journal)
+        if action == "verify":
+            if args.export_file:
+                report = verify_export(Path(args.export_file))
+                subject = "Export"
+            else:
+                report = journal.verify()
+                subject = "Audit journal"
+            if report.state == "unreadable":
+                _print_report(f"{subject} could not be read: {report.reason}", file=sys.stderr)
+                return 2
+            if report.ok:
+                _print_report(f"{subject} verified: {report.events} event(s), head {report.head_seq}"
+                              f" {report.head_hash or '-'} (journal {report.journal_id}).")
+                _report_problems(report)
+                _print_report(LIMITS_NOTE)
+                return 0
+            _print_report(f"{subject} FAILED verification: {report.problem_count} problem(s) in "
+                          f"{report.events} event(s).", file=sys.stderr)
+            _report_problems(report)
+            _print_report("Nothing was changed. `coder audit archive` keeps this journal as it is "
+                          "and starts a new one.")
+            return 1
+        if action == "list":
+            filters = {"type_": args.event_type, "category": args.category,
+                       "outcome": args.outcome, "project_id": args.project}
+            checks = (("type", args.event_type, set(CATALOGUE)),
+                      ("category", args.category, {item.value for item in Category}),
+                      ("outcome", args.outcome, {item.value for item in Outcome}))
+            for name, value, allowed in checks:
+                if value is not None and value not in allowed:
+                    _print_report(f"Unknown {name} {value!r}. Choose one of: "
+                                  f"{', '.join(sorted(allowed))}.", file=sys.stderr)
+                    return 2
+            if args.project is not None and audit.project_ref(args.project) is None:
+                _print_report("A project ID is 16 lower-case hex characters.", file=sys.stderr)
+                return 2
+            try:
+                items = store.events(limit=max(1, min(args.limit, 1000)), **filters)
+            except JournalUnavailable as error:
+                if error.kind != "missing":
+                    raise
+                items = []
+            if args.json:
+                from coder_ai.models.report import json_text
+
+                print(json_text([{"seq": item.seq, "hash": item.hash, "event": item.record}
+                                 for item in items]))
+                return 0
+            if not items:
+                print("No matching audit events.")
+                return 0
+            for item in items:
+                _print_report(_event_line(item))
+            return 0
+        if action == "export":
+            target = Path(args.path).expanduser()
+            result = journal.export(target)
+            state = "verified" if result.report.ok else (
+                f"NOT verified ({result.report.problem_count} problem(s))")
+            _print_report(f"Exported {result.events} event(s) to {target} (head {result.head_seq} "
+                          f"{result.head_hash or '-'}; journal {state}). Check it with "
+                          f"`coder audit verify --export {target}`.")
+            return 0
+        if action == "archive":
+            return _audit_archive(journal, args.yes)
+        if action == "resolve":
+            return _audit_resolve(journal, args.yes)
+    except ExportError as error:
+        _print_report(f"Not exported: {error}", file=sys.stderr)
+        return 1
+    except JournalBlocked as error:
+        _print_report(f"Not done: {error}", file=sys.stderr)
+        return 1
+    except JournalError as error:
+        _print_report(f"The audit journal is unavailable: {error}", file=sys.stderr)
+        return 2
+    return 2  # pragma: no cover - argparse rejects unknown actions
+
+
+def _event_line(item) -> str:
+    """Format one stored event as a single line of safe text."""
+    record = item.record
+    if record is None:
+        return f"{item.seq:>6}  (unreadable event; run `coder audit verify`)"
+    parts = [f"{item.seq:>6}", str(record.get("recorded_at", "?")), str(record.get("type")),
+             str(record.get("outcome"))]
+    actor = record.get("actor") or {}
+    parts.append(f"{actor.get('kind')}:{actor.get('id')}")
+    resource = record.get("resource")
+    if resource:
+        parts.append(f"{resource.get('kind')}:{resource.get('ref')}")
+    provider = record.get("provider")
+    if provider and provider.get("model"):
+        parts.append(f"model={provider.get('id')}/{provider.get('model')}")
+    for key, value in sorted((record.get("metadata") or {}).items()):
+        parts.append(f"{key}={value}")
+    error = record.get("error")
+    if error:
+        parts.append(f"error={error.get('kind')}" + (f" ({error['message']})"
+                                                       if error.get("message") else ""))
+    from coder_ai.models.report import clean
+
+    return clean("  ".join(parts))
+
+
+def _audit_status(journal) -> int:
+    """Print the journal's location, identity, head, health and archive link."""
+    from coder_ai.audit import JournalUnavailable
+
+    store = journal.store
+    _print_report(f"Audit journal: {_home_relative(store.path)}")
+    try:
+        info = store.info()
+    except JournalUnavailable as error:
+        if error.kind == "missing":
+            print("No events recorded yet; the journal is created with the first event.")
+            return 0
+        raise
+    failures = sum(int((item.record or {}).get("metadata", {}).get("failed_events", 0))
+                   for item in store.events(limit=100000, type_="journal.recording_failed"))
+    verified = store.events(limit=1, type_="journal.verified")
+    try:
+        store.probe()
+        writable = "yes"
+    except JournalUnavailable as error:
+        writable = f"no ({error})"
+    lines = [f"Journal ID:    {info.journal_id}",
+             f"Created:       {info.created_at or 'unknown'}",
+             f"Events:        {info.events}",
+             f"Head:          {info.head_seq or '-'} {info.head_hash or ''}".rstrip(),
+             f"Writable:      {writable}"]
+    if verified and verified[0].record:
+        record = verified[0].record
+        state = "verified" if record.get("outcome") == "succeeded" else "FAILED"
+        lines.append(f"Last verified: {state} at {record.get('recorded_at')} "
+                     f"({record.get('metadata', {}).get('events', '?')} events)")
+    else:
+        lines.append("Last verified: never (run `coder audit verify`)")
+    lines.append(f"Missed events: {failures} recorded as missed by earlier runs")
+    lines += _protected_lines(journal)
+    current = journal.status()
+    if current.failures:
+        lines.append(f"This run:      {current.failures} event(s) could not be recorded "
+                     f"({current.last_problem})")
+    if info.previous:
+        previous = info.previous
+        lines.append(f"Previous:      journal {previous.get('journal_id')} "
+                     f"(head {previous.get('head_seq')} {previous.get('head_hash') or '-'}; "
+                     f"{previous.get('verified')} when archived as {previous.get('archive')})")
+    if info.archive_pending:
+        lines.append("Archive:       an archive was interrupted; it is finished by the next "
+                     "recorded event.")
+    lines.append("Integrity:     tamper-evident, not tamper-proof. Write down the head (or "
+                 "export) to detect later removal of the newest events.")
+    _print_report("\n".join(lines))
+    return 0
+
+
+def _pending_line(item) -> str:
+    """Format one unresolved protected action (identifiers only) as safe text."""
+    from coder_ai.models.report import clean
+
+    run = (item.run_id or "unknown")[:8]
+    return clean(f"  - event {item.seq}: {item.type} requested at {item.recorded_at or '?'} "
+                 f"(run {run})")
+
+
+def _protected_lines(journal) -> list[str]:
+    """Return status lines saying whether protected actions are allowed, for every process."""
+    from coder_ai.audit import JournalError
+
+    try:
+        pending = journal.unresolved()
+    except JournalError as error:
+        return [f"Protected:     refused (the block state cannot be read: {error})"]
+    if not pending:
+        return ["Protected:     allowed (no protected action is left without an outcome)"]
+    lines = [f"Protected:     BLOCKED in every CODER AI process: {len(pending)} action(s) "
+             "have no recorded outcome. Check them, then run `coder audit resolve`."]
+    lines += [_pending_line(item) for item in pending[:20]]
+    if len(pending) > 20:
+        lines.append(f"  ... and {len(pending) - 20} more.")
+    return lines
+
+
+def _audit_resolve(journal, yes: bool) -> int:
+    """List protected actions without an outcome and, once confirmed, record them as unknown.
+
+    Nothing is removed: each gets a journal.reconciled event saying its outcome is unknown.
+    """
+    pending = journal.unresolved()
+    if not pending:
+        print("No protected action is left without an outcome; nothing to resolve.")
+        return 0
+    _print_report(f"{len(pending)} protected action(s) have no recorded outcome:")
+    for item in pending:
+        _print_report(_pending_line(item))
+    _print_report("CODER AI cannot tell whether these happened. Check each one yourself (for "
+                  "example the setting, the stored key, the deleted data or the model). If "
+                  "another CODER AI window may still be running one, let it finish first.\n"
+                  "Resolving records in the journal that each outcome is unknown; nothing is "
+                  "removed or changed, and protected actions are allowed again.")
+    if not yes and not _confirm("Record these outcomes as unknown?"):
+        print("Not resolved; protected actions stay blocked.")
+        return 1
+    count = journal.reconcile({item.event_id for item in pending})
+    remaining = journal.unresolved()
+    _print_report(f"Recorded {count} unknown outcome(s)." + (
+        f" {len(remaining)} new unresolved action(s) appeared meanwhile; run this again."
+        if remaining else " Protected actions are allowed again."))
+    return 0 if not remaining else 1
+
+
+def _audit_archive(journal, yes: bool) -> int:
+    """Verify, confirm, archive the journal and report where it was kept.
+
+    Refused (exit 1) before asking anything while protected actions are unresolved.
+    """
+    from coder_ai.audit import JournalError
+    from coder_ai.audit.sqlite_store import JournalBlocked
+
+    store = journal.store
+    report = store.verify()
+    if report.state == "unreadable" and report.reason and "No audit journal" in report.reason:
+        print("No audit journal exists yet; there is nothing to archive.")
+        return 1
+    try:
+        pending = journal.unresolved()
+    except JournalError:  # A damaged journal can still be archived (as failed).
+        pending = ()
+    if pending:
+        raise JournalBlocked(f"{len(pending)} protected action(s) have no recorded outcome. "
+                             "Archiving now would hide them, so nothing was archived; run "
+                             "`coder audit resolve` first.", pending)
+    if report.ok:
+        _print_report(f"The journal verifies: {report.events} event(s), head {report.head_seq}.")
+    else:
+        _print_report(f"The journal does NOT verify ({report.state}): it will be archived as "
+                      "failed, never as verified.")
+        _report_problems(report, limit=5)
+    _print_report("Archiving moves the journal into the archive folder unchanged and starts a "
+                  "new journal linked to its identity and head. Nothing is deleted. Other "
+                  "CODER AI windows wait for it, then use the new journal.")
+    if not yes and not _confirm("Archive the audit journal and start a new one?"):
+        print("Not archived.")
+        return 1
+    report, result = journal.archive()
+    _print_report(f"Archived journal {result.previous_journal_id} (head {result.previous_head_seq}, "
+                  f"{result.previous_verified}) as {_home_relative(store.archive_directory / result.archive_name)}.\n"
+                  f"New journal: {result.new_journal_id}.")
+    return 0
+
+
 def run_plan(action: str | None, args: argparse.Namespace) -> int:
     """Plan and track work. Exit codes: 0 done, 1 refused, invalid or failed, 2 bad config."""
     from coder_ai.agent import PlanError, PlanOrchestrator
@@ -615,6 +952,7 @@ def show_tool_tests(model: str | None, test_all: bool, refresh: bool, as_json: b
     """
     from coder_ai.core.ollama_client import OllamaClient
     from coder_ai.models.report import format_inventory
+    from coder_ai.providers.audited import audited
     from coder_ai.providers.ollama import OllamaProvider
     from coder_ai.tools.readiness import readiness_json, readiness_rows, readiness_table, run_tests
 
@@ -641,8 +979,9 @@ def show_tool_tests(model: str | None, test_all: bool, refresh: bool, as_json: b
             print(text, flush=True)
 
     host = inventory.status.host or ""
-    # Testing installed Ollama models is local model management, so it uses Ollama directly.
-    provider = OllamaProvider(OllamaClient(model=active, base_url=host))
+    # Testing installed Ollama models is local model management, so it uses Ollama directly;
+    # its test requests are still recorded in the audit journal.
+    provider = audited(OllamaProvider(OllamaClient(model=active, base_url=host)))
     rows = run_tests(provider, rows, names, refresh, store, inventory.status.api_version, active, progress)
     if as_json:
         print(json.dumps(readiness_json(rows, active), indent=2))
@@ -995,10 +1334,67 @@ def launch_ui() -> int:
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Parse arguments, run the requested command and return an exit code."""
-    args = build_parser().parse_args(argv)
+def _subcommand(args: argparse.Namespace) -> str | None:
+    """Return the chosen action of a command group (a fixed parser choice), if any."""
+    if args.command == "provider" and getattr(args, "provider_action", None) == "key":
+        return f"key-{args.key_action}"
+    for name in ("models_action", "context_action", "plan_action", "provider_action",
+                 "audit_action"):
+        value = getattr(args, name, None)
+        if isinstance(value, str):
+            return value
+    return None
 
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Parse arguments, run the requested command and return an exit code.
+
+    The command and its action (never its arguments) and the exit code are recorded in the
+    audit journal. A protected action whose audit record cannot be written is not performed
+    (exit 1). Any audit recording problem during the command is printed to stderr.
+    """
+    from coder_ai import audit
+    from coder_ai.audit import AuditEvent, AuditUnavailable, Outcome, Resource, ResourceKind
+
+    args = build_parser().parse_args(argv)
+    journal = audit.get_journal()
+    notices: list = []
+    listener = notices.append
+    journal.add_listener(listener)
+    code = 1
+    try:
+        code = _run(args)
+    except AuditUnavailable as error:
+        _print_report(f"Not done: {error}", file=sys.stderr)
+        code = 1
+    except KeyboardInterrupt:
+        code = 130
+        raise
+    finally:
+        command = args.command or "tui"
+        subcommand = _subcommand(args)
+        journal.record(AuditEvent(
+            "cli.command", Outcome.SUCCEEDED if code == 0 else
+            Outcome.CANCELLED if code == 130 else Outcome.FAILED, audit.actor("cli"),
+            resource=Resource(ResourceKind.COMMAND, audit.identifier(command)),
+            metadata={"command": command, "subcommand": subcommand, "exit_code": code}))
+        journal.remove_listener(listener)
+        _print_notices(notices)
+    return code
+
+
+def _print_notices(notices: list) -> None:
+    """Print each distinct audit notice once, to stderr."""
+    seen: set[str] = set()
+    for notice in notices:
+        if notice.message not in seen:
+            seen.add(notice.message)
+            label = "Audit error" if notice.level == "error" else "Audit warning"
+            _print_report(f"{label}: {notice.message}", file=sys.stderr)
+
+
+def _run(args: argparse.Namespace) -> int:
+    """Run the parsed command and return its exit code."""
     if args.command == "setup":
         from coder_ai.setup.initial import run_setup
 
@@ -1020,6 +1416,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "provider":
         return run_provider(args.provider_action, args)
+
+    if args.command == "audit":
+        return run_audit(args.audit_action, args)
 
     if args.command == "models":
         if args.models_action == "test-tools":

@@ -217,12 +217,28 @@ def load_settings(
 
 
 def write_default_config(path: Path | None = None) -> bool:
-    """Create the commented default config file; never overwrite an existing one."""
+    """Create the commented default config file; never overwrite an existing one.
+
+    Creating it is a critical audit event (config.created, ADR-021): the intent is recorded
+    first and the file is not written if it cannot be. An existing file is left alone and
+    nothing is recorded. Neither the path nor the content is recorded. Raises
+    AuditUnavailable if the intent cannot be recorded.
+    """
+    from coder_ai import audit
+    from coder_ai.audit import AuditEvent, Outcome, Resource, ResourceKind
+
     path = config_path() if path is None else path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with path.open("x", encoding="utf-8") as handle:
-            handle.write(DEFAULT_CONFIG_TEMPLATE)
-    except FileExistsError:
+    if path.exists():
         return False
+    intent = AuditEvent("config.created", Outcome.REQUESTED, audit.actor("setup"),
+                        resource=Resource(ResourceKind.CONFIG, "config_file"))
+    with audit.get_journal().critical(intent) as action:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with path.open("x", encoding="utf-8") as handle:
+                handle.write(DEFAULT_CONFIG_TEMPLATE)
+        except FileExistsError:  # Created by someone else meanwhile: still not overwritten.
+            action.note(created=False)
+            return False
+        action.note(created=True)
     return True

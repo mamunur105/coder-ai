@@ -9,6 +9,8 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import audit_isolation  # noqa: F401  Keeps tests off the real audit journal.
+
 from coder_ai.cli import main
 from coder_ai.config.settings import ConfigError
 from coder_ai.context.builder import CHAT_SYSTEM_PROMPT, build_context, format_overview

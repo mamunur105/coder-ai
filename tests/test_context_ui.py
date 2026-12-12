@@ -4,6 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import audit_isolation  # noqa: F401  Keeps tests off the real audit journal.
+
 from coder_ai.config.settings import Settings
 from coder_ai.context.manager import ContextManager
 from coder_ai.context.store import ContextStore

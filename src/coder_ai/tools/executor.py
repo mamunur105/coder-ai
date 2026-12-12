@@ -8,6 +8,16 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from coder_ai import audit
+from coder_ai.audit import (
+    Approval,
+    AuditEvent,
+    AuditUnavailable,
+    Decision,
+    Outcome,
+    Resource,
+    ResourceKind,
+)
 from coder_ai.tools.permissions import ApprovalRequest, Approver, deny_all
 from coder_ai.tools.registry import ToolRegistry
 from coder_ai.tools.results import (
@@ -76,8 +86,31 @@ def _default_request(spec: ToolSpec, arguments: dict[str, Any]) -> ApprovalReque
                            impact, spec.destructive)
 
 
+# How each tool result status is recorded in the audit journal.
+_OUTCOMES = {
+    STATUS_SUCCESS: Outcome.SUCCEEDED,
+    STATUS_ERROR: Outcome.FAILED,
+    STATUS_INVALID: Outcome.REFUSED,
+    STATUS_LIMIT: Outcome.REFUSED,
+    STATUS_REJECTED: Outcome.DENIED,
+    STATUS_TIMEOUT: Outcome.TIMED_OUT,
+    STATUS_CANCELLED: Outcome.CANCELLED,
+}
+_EXECUTOR = audit.actor("tool_executor")
+
+
+def _tool_resource(name: Any) -> Resource:
+    """Return the audit resource for a tool name (never its arguments)."""
+    return Resource(ResourceKind.TOOL, audit.identifier(name))
+
+
 class ToolExecutor:
-    """Run tool calls only through validation, permission checks and limits."""
+    """Run tool calls only through validation, permission checks and limits.
+
+    Every call is recorded in the audit journal: the request, any approval request and
+    decision, and the result's status. Tool arguments and output are never recorded. An
+    approval is recorded durably before the tool runs; if it cannot be, the tool does not run.
+    """
 
     def __init__(self, registry: ToolRegistry, approver: Approver = deny_all) -> None:
         """Store the registry and the approval callback."""
@@ -90,7 +123,19 @@ class ToolExecutor:
                 on_start: Callable[[str], None] | None = None) -> ToolResult:
         """Validate, authorize and run one call, updating the turn counters."""
         already_stopped = state.stopped
+        journal = audit.get_journal()
+        requested = AuditEvent("tool.call", Outcome.REQUESTED, audit.MODEL,
+                               resource=_tool_resource(call.name))
+        journal.record(requested)
         result = self._execute(call, state, on_start)
+        spec = self.registry.get(call.name) if isinstance(call.name, str) else None
+        journal.record(AuditEvent(
+            "tool.call", _OUTCOMES.get(result.status, Outcome.FAILED), _EXECUTOR,
+            resource=_tool_resource(call.name), causation_id=requested.event_id,
+            duration_ms=(int(result.duration_seconds * 1000)
+                         if isinstance(result.duration_seconds, (int, float)) else None),
+            metadata={"status": result.status, "truncated": bool(result.truncated),
+                      "permission": spec.permission.value if spec else None}))
         if already_stopped or result.status == STATUS_CANCELLED:
             return result
         # Every attempt counts, including rejected and repeated calls, so a model
@@ -131,13 +176,44 @@ class ToolExecutor:
                               error="This exact call was already made; use its earlier result.")
 
         if spec.permission.needs_approval:
-            if not self.approver(_default_request(spec, arguments)):
+            try:
+                approved = self._approved(spec, arguments)
+            except AuditUnavailable as error:  # Approved, but the approval was not recorded.
+                return ToolResult(spec.name, STATUS_REJECTED, error=f"Not run: {error}")
+            if not approved:
                 return ToolResult(spec.name, STATUS_REJECTED, error="The user did not approve this action.")
             if state.cancel.is_set():
                 return ToolResult(spec.name, STATUS_CANCELLED, error="Cancelled by the user.")
         if on_start is not None:
             on_start(spec.name)
         return self._run(spec, arguments)
+
+    def _approved(self, spec: ToolSpec, arguments: dict[str, Any]) -> bool:
+        """Ask the approver and record the request and decision; True only if both hold.
+
+        An approval counts only once it is durably recorded (a critical event); if it cannot
+        be (journal unavailable, or protected actions blocked), AuditUnavailable is raised so
+        the caller can say why the tool did not run. A denial stands even if it cannot be
+        recorded; that failure is reported by the journal.
+        """
+        journal = audit.get_journal()
+        resource = _tool_resource(spec.name)
+        permission = spec.permission.value
+        request = AuditEvent("approval.requested", Outcome.REQUESTED, _EXECUTOR,
+                             resource=resource,
+                             metadata={"permission": permission, "destructive": spec.destructive})
+        journal.record(request)
+        approved = bool(self.approver(_default_request(spec, arguments)))
+        decision = AuditEvent(
+            "approval.decided", Outcome.ALLOWED if approved else Outcome.DENIED, audit.USER,
+            resource=resource, causation_id=request.event_id,
+            approval=Approval(Decision.APPROVED if approved else Decision.DENIED),
+            metadata={"permission": permission})
+        if not approved:
+            journal.record(decision)
+            return False
+        journal.require(decision)
+        return True
 
     def _run(self, spec: ToolSpec, arguments: dict[str, Any]) -> ToolResult:
         """Run the handler with a timeout and output limit."""

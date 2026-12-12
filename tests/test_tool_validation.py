@@ -10,6 +10,8 @@ from unittest import mock
 
 import httpx
 
+import audit_isolation  # noqa: F401  Keeps tests off the real audit journal.
+
 from coder_ai import cli
 from coder_ai.compatibility import assess_model
 from coder_ai.models.schema import STATE_READY, ModelInfo, ModelInventory, OllamaStatus

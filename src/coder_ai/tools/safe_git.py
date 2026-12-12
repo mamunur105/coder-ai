@@ -469,14 +469,46 @@ def parse_status(stdout: bytes, truncated: bool) -> GitStatus:
     return GitStatus(branch, changes, truncated)
 
 
+def _record(error: BaseException | None, status: GitStatus | None = None) -> None:
+    """Record a Git inspection, or a Git safety refusal, in the audit journal.
+
+    Inspections are diagnostic events; a safety refusal is a critical security event. Only
+    the operation, outcome and a short safe message are kept, never paths or output.
+    """
+    from coder_ai import audit
+    from coder_ai.audit import AuditEvent, ErrorSummary, Outcome, Resource, ResourceKind
+
+    resource = Resource(ResourceKind.REPOSITORY, "project")
+    if isinstance(error, GitSafetyError):
+        event = AuditEvent("security.refused", Outcome.REFUSED, audit.actor("safe_git"),
+                           resource=resource, error=ErrorSummary("git_safety", str(error)),
+                           metadata={"reason": "git_safety"})
+    elif error is not None:
+        timed_out = "did not finish within" in str(error)
+        event = AuditEvent("git.inspected", Outcome.TIMED_OUT if timed_out else Outcome.FAILED,
+                           audit.actor("safe_git"), resource=resource,
+                           error=ErrorSummary("git_error", str(error)),
+                           metadata={"operation": "status"})
+    else:
+        event = AuditEvent("git.inspected", Outcome.SUCCEEDED, audit.actor("safe_git"),
+                           resource=resource,
+                           metadata={"operation": "status", "repository": status is not None,
+                                     "truncated": bool(status and status.truncated)})
+    audit.get_journal().record(event)
+
+
 class SafeGit:
-    """Fixed, read-only Git operations for one project folder."""
+    """Fixed, read-only Git operations for one project folder; each is audited."""
 
     def __init__(self, root: Path, executable: str | None,
                  timeout: float = GIT_TIMEOUT_SECONDS) -> None:
         """Bind to a resolved project folder and the git found on PATH (None if missing)."""
         self.root = root
-        self.git = checked_git(executable, root)
+        try:
+            self.git = checked_git(executable, root)
+        except GitSafetyError as error:
+            _record(error)
+            raise
         self.timeout = timeout
 
     def _run(self, repository: GitRepository, *arguments: str) -> GitOutput:
@@ -488,6 +520,16 @@ class SafeGit:
 
     def status(self) -> GitStatus | None:
         """Return the branch and changed files, or None when this is not a repository."""
+        try:
+            status = self._status()
+        except GitError as error:
+            _record(error)
+            raise
+        _record(None, status)
+        return status
+
+    def _status(self) -> GitStatus | None:
+        """Read the status (see status)."""
         repository = find_repository(self.root)
         if repository is None:
             return None

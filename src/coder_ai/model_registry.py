@@ -38,6 +38,24 @@ if TYPE_CHECKING:
     from coder_ai.tools.capability import CapabilityGate
 
 
+def record_refusal(provider: ChatProvider, model: str, reason: str, message: str) -> None:
+    """Record a refused model in the audit journal (a critical event).
+
+    The refusal stands even if it cannot be recorded; the journal reports that failure.
+    """
+    from coder_ai import audit
+    from coder_ai.audit import AuditEvent, ErrorSummary, Outcome, ProviderIdentity, Resource
+    from coder_ai.audit import ResourceKind
+
+    provider_id = provider.info.id
+    identity = ProviderIdentity(provider_id if audit.is_provider_id(provider_id) else "unknown",
+                                audit.identifier(model))
+    audit.get_journal().record(AuditEvent(
+        "security.refused", Outcome.REFUSED, audit.actor("model_registry"),
+        resource=Resource(ResourceKind.MODEL, audit.identifier(model)), provider=identity,
+        error=ErrorSummary("model_refused", message), metadata={"reason": reason}))
+
+
 class ModelRefused(ProviderConfigurationError):
     """CODER AI will not use or select this model; nothing was sent to it."""
 
@@ -217,7 +235,9 @@ class ModelRegistry:
             raise ModelRefused(f"{model.strip()} cannot be selected: its availability is "
                                f"unknown. {descriptor.detail}")
         if descriptor.remote:
-            raise ModelRefused(remote_refusal(descriptor.ref.model_id, name))
+            message = remote_refusal(descriptor.ref.model_id, name)
+            record_refusal(self.provider, descriptor.ref.model_id, "remote_model", message)
+            raise ModelRefused(message)
         return descriptor
 
     def check_local(self, model: str) -> None:
@@ -239,10 +259,14 @@ class ModelRegistry:
             self.refresh()
             descriptor = self.lookup(model)
         if descriptor.remote:
-            raise ModelRefused(remote_refusal(descriptor.ref.model_id, self.provider.info.name))
+            message = remote_refusal(descriptor.ref.model_id, self.provider.info.name)
+            record_refusal(self.provider, descriptor.ref.model_id, "remote_model", message)
+            raise ModelRefused(message)
         if descriptor.availability is Availability.UNKNOWN:
             reason = descriptor.detail.rstrip()
             if reason and reason[-1] not in ".!?":
                 reason += "."
-            raise ProviderUnavailable(f"Could not confirm that {model.strip()} runs on this "
-                                      f"computer. {reason} Nothing was sent.")
+            message = (f"Could not confirm that {model.strip()} runs on this computer. "
+                       f"{reason} Nothing was sent.")
+            record_refusal(self.provider, model, "unconfirmed_locality", message)
+            raise ProviderUnavailable(message)

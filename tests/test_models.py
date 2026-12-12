@@ -8,6 +8,8 @@ from unittest import mock
 
 import httpx
 
+import audit_isolation  # noqa: F401  Keeps tests off the real audit journal.
+
 from coder_ai.config.settings import ConfigError, Settings
 from coder_ai.core.ollama_client import OllamaClient
 from coder_ai.models import discover_models

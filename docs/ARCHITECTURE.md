@@ -40,12 +40,12 @@ Legend: **Implemented** = in code with tests · **Partial** = foundation exists,
 | Planning and task tracking | Implemented | `agent/`. Tasks are tracked, **not executed** |
 | Retries | Partial | One corrective planner retry; per-turn tool limits. No cross-provider retry |
 | External supervisor | Partial (placeholder) | Status line shows "Not configured" |
-| Logging | Partial | Log folder is created; nothing is written |
+| Logging | Partial | Log folder is created; nothing is written. Actions are recorded in the audit journal instead (3.5) |
 | Provider-neutral interface | Implemented (3.1) | `providers/`: `ChatProvider` contract, capabilities, normalized errors; Ollama adapter; provider selection. See [Provider-neutral interface](#provider-neutral-interface) |
 | Provider configuration, credentials | Implemented (3.2); automated verification complete (fake credential store); real macOS Keychain verified; real Windows and Linux verification pending | `providers/registry.py` (provider descriptions, selection), `providers/credentials.py` (OS credential store only, D-002), `config/editor.py` (`coder provider use`), secrets rejected in the config file. See [Provider configuration and credentials](#provider-configuration-and-credentials) |
 | Streaming and chat cancellation | Done (3.3); verified by automated tests (in-memory HTTP streams) and against a running Ollama server (macOS, Ollama 0.40.18, `qwen2.5-coder:7b`) | `providers/base.py` (`stream_chat`, events), `providers/ollama.py`, `core/ollama_client.py` (`chat_stream`), `ui/app.py` (`stream_answer`). TUI chat only; tool turns and planning do not stream. See [Streaming and cancellation](#streaming-and-cancellation) |
 | Model registry, capability profiles, model selection | Done (3.4); verified by automated tests and the available real-Ollama checks (macOS, Ollama 0.40.18, `qwen2.5-coder:7b`); not live-tested: actual multi-model switching (only one local model was installed), real cloud-model refusal (covered by tests with recorded metadata), and an interactive check in a real terminal window | `providers/models.py` (`ModelRef`, `ModelDescriptor`, `CapabilityProfile`), `model_registry.py` (Core: discovery, eligibility, remote-model guard), `coder models list/show/use`, `/model` in the UI. See [ADR-020](ADR-020-model-identity-registry-and-capability-profiles.md) |
-| Audit journal | Planned (3.5) | |
+| Audit journal | Done (3.5); verified by automated tests on macOS and the `coder audit` commands run end to end in a temporary home folder; real Windows and Linux verification pending | `audit/` (`events.py` catalogue and allowlists, `sqlite_store.py` SQLite storage and hash chain, `journal.py` failure policy), `providers/audited.py` (`AuditedProvider`), `coder audit status/verify/list/export/archive/resolve`, status-line warning in the UI. Acceptance fixes of 2026-12-12: cross-process block on protected actions, task-state and default-config events, model build identity, cross-process archive coordination. See [Audit journal](#audit-journal) and [ADR-021](ADR-021-append-only-audit-journal.md) |
 | Policy engine, prompt-injection hardening | Planned (4.1, 4.2) | |
 | File write/edit tools, rollback | Planned (4.3, 4.4) | |
 | Command execution, isolation | Planned (4.5, 4.6 optional) | |
@@ -292,6 +292,19 @@ Simulated, not real macOS failures:
 
 Not verified: a locked Keychain, a real permission denial (the deliberate-Deny test was excluded), Windows Credential Manager, and Linux Secret Service. The later replacement rollback and OSStatus classification (see Limitations above) were added after this run and are covered by automated tests only; the real run was not repeated.
 
+## Audit journal
+
+Implemented in Phase 3.5; the full record is [ADR-021](ADR-021-append-only-audit-journal.md).
+
+- **Where:** one journal per user, `user_data_dir()/audit/journal.sqlite3` (SQLite, standard library), owner-only, with archived journals in `audit/archive/`. Every event carries the `project_id` it belongs to.
+- **What:** an allowlisted event per model request (through `AuditedProvider`, which `create_provider` and `as_provider` return; with the model build when the provider already reported it), tool call, approval, plan decision, task-state change you make, context or plan deletion, creation of the default config file, configuration and credential change, security refusal, Git inspection, CLI command and UI start/stop. Never prompts, answers, code, tool input or output, credentials or absolute paths.
+- **Layering:** `audit/` depends on nothing in the provider layer; the provider wrapper lives in `providers/audited.py`. Choke points call `audit.get_journal()`; tests replace it with a temporary journal (`tests/audit_isolation.py`).
+- **Failure policy:** *critical* events (approvals, plan decisions, deletions, configuration, credentials, downloads, refusals) are recorded before the action, and the action does not run if that fails; a protected action left without an outcome (lost write or killed process) blocks critical actions in **every** process, across restarts, until `coder audit resolve` records its outcome as unknown. The check is read from the journal in the same transaction as the write, and fails closed if the journal cannot be read. *Normal* events warn and continue; *diagnostic* events are best effort but counted.
+- **Integrity:** a SHA-256 hash chain from a per-journal genesis value; triggers refuse updates and deletes. This is tamper-*evident* (edits, gaps, reordering and duplicates are found by `coder audit verify`), not tamper-*proof*: truncating the newest events, rewriting the whole file consistently, or deleting it is not detected by the journal itself.
+- **Archive coordination:** every journal connection is opened under a shared OS lock on `audit/journal.lock`; archiving, and finishing an interrupted archive, holds it exclusive. So no process has the journal open while it is verified and moved, and writers arriving meanwhile go to the new journal. Waits are bounded (5 s, then fail closed), and the OS releases the lock of a process that dies.
+- **Commands:** `coder audit status|verify|list|export|archive|resolve`. No command or option switches auditing off, and nothing is deleted automatically.
+- **Reserved:** `policy.*` (4.1) and `egress.*` (6.0) events; none exist yet.
+
 ## Target system architecture (planned)
 
 The system is built from separate layers. Each layer has one job and may only talk to the layers next to it.
@@ -442,7 +455,7 @@ Execution is sequential first. Parallel work is optional and only for tasks with
 | R-06 | Project excerpts, overview and memory are placed inside the system message (`context/builder.py`, `tools/session.py`) | Prompt injection from project files | 4.2 |
 | R-07 | Tool timeouts cannot stop a worker thread | A command tool could hang or run away | 4.5 |
 | R-08 | Path checks resolve, then use the path | Check/use race (TOCTOU) once writes exist | 4.3 |
-| R-09 | No audit log; the log folder is never written | No trace of AI actions | 3.5 |
+| R-09 | No audit log; the log folder is never written. **Addressed in 3.5 (2026-12-11):** an append-only, hash-chained audit journal records model calls, tool actions, approvals and protected changes ([ADR-021](ADR-021-append-only-audit-journal.md)). Remaining: tamper-evident, not tamper-proof; Windows and Linux not verified | No trace of AI actions | 3.5 |
 | R-10 | No write tools, command execution, rollback, task execution, reviewer, supervisor or routing exist | The vision depends on several missing layers; the roadmap orders them by dependency | 4–8 |
 | R-11 | Cloud handoffs will contain project content | Sensitive data must be redacted and egress explicitly permitted | 6.0 |
 | R-12 | The test suite could not be run during the 2026-11-29 investigation (no environment with dependencies). **Addressed in Phase 3.0, task 3 (2026-12-10):** the README documents the test environment, and `constraints.txt` records the verified dependency versions. The documented steps were followed in a fresh copy with a new virtual environment and an isolated home folder: 474 tests passed (979 subtests) with Python 3.12.16. | Remaining limit: only Python 3.12 on macOS (Apple Silicon) was verified; Python 3.11 and 3.13, Linux and Windows were not. There is no CI | 3.0 |

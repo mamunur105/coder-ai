@@ -22,6 +22,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import audit_isolation  # noqa: F401  Keeps tests off the real audit journal.
+
 from coder_ai.cli import main
 from coder_ai.config.editor import set_configured_provider, with_provider
 from coder_ai.config.settings import (

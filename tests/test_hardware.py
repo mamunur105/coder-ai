@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import audit_isolation  # noqa: F401  Keeps tests off the real audit journal.
+
 from coder_ai.hardware import detect_hardware
 from coder_ai.hardware.detector import display_path
 from coder_ai.hardware.models import (

@@ -9,6 +9,8 @@ from unittest import mock
 
 import httpx
 
+import audit_isolation  # noqa: F401  Keeps tests off the real audit journal.
+
 from coder_ai.config import editor
 from coder_ai.config.editor import set_configured_model, with_model
 from coder_ai.config.settings import ConfigError, load_settings

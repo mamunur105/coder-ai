@@ -8,6 +8,8 @@ import threading
 from pathlib import Path
 from unittest import mock
 
+import audit_isolation  # noqa: F401  Keeps tests off the real audit journal.
+
 from coder_ai.config.settings import Settings
 from coder_ai.providers.ollama import OllamaProvider
 from coder_ai.tools import ToolRuntime, Workspace

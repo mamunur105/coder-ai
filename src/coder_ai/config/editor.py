@@ -1,4 +1,8 @@
-"""Safely change CODER AI configuration files: validated, atomic writes only."""
+"""Safely change CODER AI configuration files: validated, atomic writes only.
+
+Each change is a critical audit event (ADR-021): it is recorded before the file is written,
+and not written if it cannot be recorded. Only the setting's key and a safe value are kept.
+"""
 
 import json
 import os
@@ -8,6 +12,8 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from coder_ai import audit
+from coder_ai.audit import AuditEvent, Outcome, Resource, ResourceKind
 from coder_ai.config.settings import DEFAULT_CONFIG_TEMPLATE, ConfigError
 
 _SECTION = re.compile(r"^\s*\[([^\]]+)\]\s*(#.*)?$")
@@ -33,6 +39,23 @@ def atomic_write_text(path: Path, text: str) -> None:
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
+
+
+def _change(key: str, value: str) -> AuditEvent:
+    """Return the audit intent for changing an allowlisted setting to value."""
+    return AuditEvent("config.changed", Outcome.REQUESTED, audit.actor("config_editor"),
+                      resource=Resource(ResourceKind.CONFIG, key),
+                      metadata={"key": key,
+                                "value": audit.identifier(audit.without_credentials(value))})
+
+
+def _write_change(path: Path, text: str, key: str, value: str) -> None:
+    """Record the change, write the file atomically, then record the outcome.
+
+    Raises AuditUnavailable, without writing, if the change cannot be recorded first.
+    """
+    with audit.get_journal().critical(_change(key, value)):
+        atomic_write_text(path, text)
 
 
 def with_model(text: str, model: str) -> str:
@@ -75,7 +98,7 @@ def set_configured_model(path: Path, model: str) -> None:
         raise ConfigError(f"Refusing to write an invalid config file: {error}") from error
     if parsed.get("ollama", {}).get("model") != model:
         raise ConfigError("Refusing to write: the model setting did not round-trip.")
-    atomic_write_text(path, updated)
+    _write_change(path, updated, "ollama.model", model)
 
 
 def with_provider(text: str, provider: str) -> str:
@@ -112,4 +135,4 @@ def set_configured_provider(path: Path, provider: str) -> None:
         raise ConfigError(f"Refusing to write an invalid config file: {error}") from error
     if parsed.get("provider") != provider:
         raise ConfigError("Refusing to write: the provider setting did not round-trip.")
-    atomic_write_text(path, updated)
+    _write_change(path, updated, "provider", provider)

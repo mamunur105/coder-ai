@@ -28,6 +28,7 @@
 | [ADR-018](#adr-018-repository-git-configuration-is-untrusted) | Repository Git configuration is untrusted | Implemented (Phase 3.0, task 1), 2026-12-02 |
 | [ADR-019](#adr-019-async-streaming-contract-and-cancellation) | Async streaming contract and cancellation | Implemented and verified (Phase 3.3), 2026-12-11 |
 | [ADR-020](ADR-020-model-identity-registry-and-capability-profiles.md) | Model identity, registry and capability profiles (separate file) | Implemented (Phase 3.4), 2026-12-11; automated tests and available real-Ollama checks |
+| [ADR-021](ADR-021-append-only-audit-journal.md) | Append-only audit journal (separate file) | Implemented (Phase 3.5), 2026-12-11; acceptance fixes 2026-12-12 (cross-process block, task-state and default-config events, model build, archive coordination); final acceptance review 2026-12-12; automated tests on macOS; Windows and Linux pending |
 | [D-001](#d-001-non-native-tool-calling-models) | Non-native tool-calling models | **PENDING USER APPROVAL** |
 | [D-002](#d-002-credential-storage) | Credential storage | **Decided** 2026-12-11: OS credential store first, `CODER_AI_<PROVIDER>_API_KEY` as fallback only when no key is stored. Verified on the real macOS Keychain; Windows and Linux pending |
 | [D-003](#d-003-tool-and-data-boundary-for-official-cli-agents) | Tool and data boundary for official CLI agents such as Claude Code | **PROPOSED RESOLUTION** (read-only reviewer); pending final approval |

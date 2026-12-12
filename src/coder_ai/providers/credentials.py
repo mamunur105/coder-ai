@@ -29,6 +29,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, NoReturn
 
+from coder_ai import audit
+from coder_ai.audit import Action, AuditEvent, Outcome, Resource, ResourceKind
 from coder_ai.providers.base import ProviderConfigurationError
 from coder_ai.providers.registry import PROVIDER_ID_PATTERN, ProviderSpec, provider_spec
 
@@ -267,7 +269,13 @@ def _translate(error: Exception, action: str, label: str) -> CredentialStoreErro
 
 
 class CredentialStore:
-    """Save, read, replace and delete provider API keys in the OS credential store."""
+    """Save, read, replace and delete provider API keys in the OS credential store.
+
+    Saving, replacing and deleting are critical audit events (ADR-021): each is recorded
+    before the store is changed, and nothing changes if it cannot be recorded. Only the
+    provider, the operation, the store's name and the outcome are kept, never a key or its
+    length.
+    """
 
     def __init__(self, backend: Any = None, label: str = "the credential store",
                  backend_factory: Callable[[], tuple[Any, str]] = system_backend) -> None:
@@ -349,6 +357,12 @@ class CredentialStore:
         """Return True if an API key is stored for the provider."""
         return self.get(provider) is not None
 
+    def _intent(self, spec: ProviderSpec, action: Action) -> AuditEvent:
+        """Return the audit intent for changing a provider's stored key."""
+        return AuditEvent("credential.changed", Outcome.REQUESTED, audit.actor("credential_store"),
+                          action=action, resource=Resource(ResourceKind.CREDENTIAL, spec.id),
+                          metadata={"backend": self._label})
+
     def save(self, provider: str, secret: Secret) -> bool:
         """Store or replace the provider's API key; return True if one was replaced.
 
@@ -359,13 +373,15 @@ class CredentialStore:
         """
         if not isinstance(secret, Secret):
             raise TypeError("save() needs a Secret.")
-        _, account = self._account(provider)
+        spec, account = self._account(provider)
         previous = self.get(provider)  # A failure here propagates before anything changes.
-        failure = self._write(provider, account, secret)
-        if failure is None:
-            return previous is not None
-        outcome = self._restore(provider, account, previous)
-        raise type(failure)(f"{failure} {outcome}")
+        action = Action.SAVE if previous is None else Action.REPLACE
+        with audit.get_journal().critical(self._intent(spec, action)):
+            failure = self._write(provider, account, secret)
+            if failure is None:
+                return previous is not None
+            outcome = self._restore(provider, account, previous)
+            raise type(failure)(f"{failure} {outcome}")
 
     def _write(self, provider: str, account: str, secret: Secret) -> CredentialStoreError | None:
         """Write the key and read it back; return the failure, or None if it is stored."""
@@ -409,7 +425,7 @@ class CredentialStore:
 
     def delete(self, provider: str) -> bool:
         """Remove the provider's API key; return False if none was stored."""
-        _, account = self._account(provider)
+        spec, account = self._account(provider)
         if not self.has(provider):
             return False
 
@@ -423,4 +439,5 @@ class CredentialStore:
                 raise
             return True
 
-        return self._call("delete", remove)
+        with audit.get_journal().critical(self._intent(spec, Action.REMOVE)):
+            return self._call("delete", remove)

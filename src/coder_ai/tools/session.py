@@ -4,6 +4,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from coder_ai import audit
+from coder_ai.audit import AuditEvent, Outcome
 from coder_ai.providers.base import ChatProvider, ProviderError
 from coder_ai.providers.registry import as_provider
 from coder_ai.tools.executor import ToolExecutor, TurnLimits, TurnState
@@ -67,8 +69,15 @@ class ToolSession:
         """Answer one prompt, running structured tool calls the model makes.
 
         context_text is appended to the system prompt and history goes before the
-        prompt; both come from the context builder and are never parsed for tools.
+        prompt; both come from the context builder and are never parsed for tools. The
+        turn's model requests and tool calls share one audit correlation ID.
         """
+        with audit.correlation(audit.new_correlation_id()):
+            return self._run_turn(prompt, on_event, state, context_text, history)
+
+    def _run_turn(self, prompt: str, on_event: EventCallback, state: TurnState | None,
+                  context_text: str, history: list[dict[str, Any]] | None) -> TurnOutcome:
+        """Run the turn (see run_turn)."""
         state = state or TurnState(self.limits)
         system = SYSTEM_PROMPT + (f"\n\n{context_text}" if context_text else "")
         messages: list[dict[str, Any]] = [{"role": "system", "content": system},
@@ -79,7 +88,7 @@ class ToolSession:
 
         for _ in range(self.limits.max_tool_calls + 1):
             if state.cancel.is_set():
-                return self._stop(outcome, "Cancelled by the user.", on_event)
+                return self._stop(outcome, "Cancelled by the user.", on_event, "cancelled")
             try:
                 reply = self.provider.chat(messages, tools=tools, model=self.model)
             except ProviderError as error:
@@ -110,8 +119,9 @@ class ToolSession:
                 on_event(ToolEvent(EVENT_RESULT, result.status, tool=result.tool, result=result))
                 if state.stopped:
                     reason = state.stop_reason or "Cancelled by the user."
-                    return self._stop(outcome, reason, on_event)
-        return self._stop(outcome, "Stopped: too many tool rounds.", on_event)
+                    code = "limit" if state.stop_reason else "cancelled"
+                    return self._stop(outcome, reason, on_event, code)
+        return self._stop(outcome, "Stopped: too many tool rounds.", on_event, "rounds")
 
     @staticmethod
     def _announcer(on_event: EventCallback) -> Callable[[str], None]:
@@ -122,8 +132,12 @@ class ToolSession:
         return announce_running
 
     @staticmethod
-    def _stop(outcome: TurnOutcome, reason: str, on_event: EventCallback) -> TurnOutcome:
-        """End the turn with a reason the user can see."""
+    def _stop(outcome: TurnOutcome, reason: str, on_event: EventCallback,
+              code: str) -> TurnOutcome:
+        """End the turn with a reason the user can see, and record why (code) in the journal."""
         outcome.stop_reason = reason
+        audit.get_journal().record(AuditEvent(
+            "tool.turn_stopped", Outcome.CANCELLED if code == "cancelled" else Outcome.REFUSED,
+            audit.actor("tool_session"), metadata={"reason": code}))
         on_event(ToolEvent(EVENT_STOPPED, reason))
         return outcome

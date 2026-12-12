@@ -87,10 +87,21 @@ class PlanStore:
         return [plan for plan in (self.load(pid, plan_id) for plan_id in self.ids(pid)) if plan]
 
     def clear(self, pid: str) -> int:
-        """Delete every saved plan for one project; return how many were deleted."""
-        count = 0
-        for plan_id in self.ids(pid):
-            self.path(pid, plan_id).unlink(missing_ok=True)
-            count += 1
-        self.clear_active(pid)
+        """Delete every saved plan for one project; return how many were deleted.
+
+        The deletion is recorded in the audit journal first and not done if it cannot be.
+        """
+        from coder_ai import audit
+        from coder_ai.audit import AuditEvent, Outcome, Resource, ResourceKind
+
+        intent = AuditEvent("plan.deleted", Outcome.REQUESTED, audit.USER,
+                            resource=Resource(ResourceKind.PLAN, "all"),
+                            project_id=audit.project_ref(pid))
+        with audit.get_journal().critical(intent) as action:
+            count = 0
+            for plan_id in self.ids(pid):
+                self.path(pid, plan_id).unlink(missing_ok=True)
+                count += 1
+            self.clear_active(pid)
+            action.note(count=count)
         return count

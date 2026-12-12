@@ -12,6 +12,8 @@ from unittest import mock
 
 import httpx
 
+import audit_isolation  # noqa: F401  Keeps tests off the real audit journal.
+
 from coder_ai.setup.state import STATE_FILENAME, SetupState, write_state
 from coder_ai.tools import (
     CapabilityGate,

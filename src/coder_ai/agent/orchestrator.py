@@ -128,16 +128,54 @@ class PlanOrchestrator:
 
     # Planning with the model ---------------------------------------------------------
 
+    def _audit(self, type_: str, outcome: Any, plan: Plan, **fields: Any) -> Any:
+        """Return an audit event about plan (never its request, tasks or notes)."""
+        from coder_ai import audit
+        from coder_ai.audit import AuditEvent, Resource, ResourceKind
+
+        return AuditEvent(type_, outcome, fields.pop("actor", audit.USER),
+                          resource=Resource(ResourceKind.PLAN, audit.identifier(plan.id)),
+                          project_id=audit.project_ref(self.project_id), **fields)
+
+    def _record_task(self, plan: Plan, task_id: str, action: str, before: str,
+                     after: str) -> None:
+        """Record a task's status change you made (normal importance: warn and continue).
+
+        Only the task ID, the action, both statuses, the plan's status and whether the plan
+        was saved are kept; never task titles, notes, reasons or the request. A failed save
+        is recorded as failed.
+        """
+        from coder_ai import audit
+        from coder_ai.audit import ErrorSummary, Outcome
+
+        failed = self.context.available and self.save_error is not None
+        audit.get_journal().record(self._audit(
+            "task.state_changed", Outcome.FAILED if failed else Outcome.SUCCEEDED, plan,
+            error=ErrorSummary("save_failed") if failed else None,
+            metadata={"task": task_id, "action": action, "from_status": before,
+                      "to_status": after, "plan_status": plan.status,
+                      "saved": self.persisted}))
+
     def create(self, request: str, provider: Any, model: str,
                cancel: threading.Event | None = None) -> Plan:
-        """Plan a request with the local model and return the draft; it is never approved here."""
+        """Plan a request with the local model and return the draft; it is never approved here.
+
+        The result (not the request) is recorded in the audit journal.
+        """
+        from coder_ai import audit
+        from coder_ai.audit import Outcome
+
         request = request.strip()
         if not request:
             raise PlanError("Describe what you want to build or change.")
         self.notes = []
         self.last_changes = None
         draft = self._save(new_plan(self.project_id, request, model))
-        return self._plan(draft, provider, model, cancel)
+        plan = self._plan(draft, provider, model, cancel)
+        audit.get_journal().record(self._audit(
+            "plan.created", Outcome.FAILED if plan.planning_error else Outcome.SUCCEEDED, plan,
+            metadata={"tasks": len(plan.tasks)}))
+        return plan
 
     def _plan(self, plan: Plan, provider: Any, model: str, cancel: threading.Event | None) -> Plan:
         """Ask the model for the plan's tasks; a failure is recorded and the request kept."""
@@ -221,9 +259,24 @@ class PlanOrchestrator:
         report = validate_plan(plan)
         if not report.ok:
             raise PlanError("The plan cannot be approved yet:\n" + "\n".join(f"- {e}" for e in report.errors))
+        self._decide(plan, approved=True)
         plan = replace(plan, status=PLAN_APPROVED, approved_revision=plan.revision)
         plan = record(update_readiness(plan), "approved", f"Revision {plan.revision} approved by you")
         return self._save(finish_if_done(plan))
+
+    def _decide(self, plan: Plan, approved: bool) -> None:
+        """Durably record your approval or rejection before it takes effect.
+
+        Raises AuditUnavailable, changing nothing, if the decision cannot be recorded.
+        """
+        from coder_ai import audit
+        from coder_ai.audit import Action, Approval, Decision, Outcome
+
+        audit.get_journal().require(self._audit(
+            "plan.decided", Outcome.ALLOWED if approved else Outcome.DENIED, plan,
+            action=Action.APPROVE if approved else Action.REJECT,
+            approval=Approval(Decision.APPROVED if approved else Decision.DENIED),
+            metadata={"revision": plan.revision}))
 
     def reject(self, reason: str = "") -> Plan:
         """Reject a draft, or cancel an approved plan; its history is kept."""
@@ -235,11 +288,15 @@ class PlanOrchestrator:
             status = PLAN_CANCELLED
         else:
             raise PlanError(f"The plan is already {plan.status}.")
+        self._decide(plan, approved=False)
         detail = f"{'Rejected' if status == PLAN_REJECTED else 'Cancelled'} by you" + (f": {reason}" if reason else "")
         return self._save(record(replace(plan, status=status), status, detail))
 
     def task_action(self, action: str, task_id: str, text: str = "") -> Task:
-        """Change a task's status as you say; CODER AI never marks work done by itself."""
+        """Change a task's status as you say; CODER AI never marks work done by itself.
+
+        The change is recorded in the audit journal (task.state_changed) after it is saved.
+        """
         if action not in TASK_ACTIONS:
             raise PlanError(f"Unknown task action {action!r}; use one of {', '.join(TASK_ACTIONS)}.")
         plan = self._active()
@@ -257,7 +314,9 @@ class PlanOrchestrator:
         else:
             plan = transition(plan, task.id, status, reason=text or None)
         self._save(plan)
-        return plan.task(task.id)
+        changed = plan.task(task.id)
+        self._record_task(plan, task.id, action, task.status, changed.status)
+        return changed
 
     def add_requirement(self, text: str) -> Plan:
         """Record a requirement from you; the tasks change only when you replan."""
@@ -270,7 +329,7 @@ class PlanOrchestrator:
         return self._save(record(plan, "requirement", f"Requirement added by you: {text}"))
 
     def remove_task(self, task_id: str) -> Plan:
-        """Remove a task from a draft; approved plans cancel tasks instead."""
+        """Remove a task from a draft (recorded in the audit journal); approved plans cancel tasks instead."""
         plan = self._active()
         task = plan.task(task_id)
         if task is None:
@@ -283,7 +342,9 @@ class PlanOrchestrator:
             raise PlanError(f"{', '.join(dependents)} depend{'s' if len(dependents) == 1 else ''} on "
                             f"{task.id}; remove or replan those first.")
         plan = replace(plan, tasks=tuple(item for item in plan.tasks if item.id != task.id))
-        return self._save(record(plan, "removed", f"{task.id} ({task.title}) removed by you"))
+        plan = self._save(record(plan, "removed", f"{task.id} ({task.title}) removed by you"))
+        self._record_task(plan, task.id, "remove", task.status, "removed")
+        return plan
 
     def set_priority(self, task_id: str, priority: str) -> Task:
         """Change a task's priority; this does not need approval again."""

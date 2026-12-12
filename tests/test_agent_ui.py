@@ -3,6 +3,8 @@
 import threading
 import unittest
 
+import audit_isolation  # noqa: F401  Keeps tests off the real audit journal.
+
 from coder_ai.config.settings import Settings
 from coder_ai.tools.capability import CAP_VERIFIED
 from coder_ai.ui.app import CoderApp

@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import audit_isolation  # noqa: F401  Keeps tests off the real audit journal.
+
 import coder_ai.ui.app as app_module
 from coder_ai.config.settings import Settings
 from coder_ai.providers.credentials import child_environment

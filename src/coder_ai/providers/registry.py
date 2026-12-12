@@ -83,7 +83,8 @@ def create_provider(settings: Any, credentials: CredentialStore | None = None,
     A provider that needs an API key gets it from the OS credential store or, only if the
     store has none, from its CODER_AI_<PROVIDER>_API_KEY variable (D-002); if neither has
     one, MissingCredential is raised. Store failures propagate. Providers without keys never
-    touch either source, and no other provider is ever chosen instead.
+    touch either source, and no other provider is ever chosen instead. The provider is
+    wrapped in an AuditedProvider, so its model requests are recorded in the audit journal.
     """
     spec = provider_spec(getattr(settings, "provider", DEFAULT_PROVIDER))
     api_key = None
@@ -100,20 +101,23 @@ def create_provider(settings: Any, credentials: CredentialStore | None = None,
                                     f"with `coder provider key set {spec.id}`, or set "
                                     f"{env_var_name(spec.id)}.")
         api_key = resolved.secret
-    return spec.factory(settings, api_key)
+    from coder_ai.providers.audited import audited
+
+    return audited(spec.factory(settings, api_key))
 
 
 def as_provider(client: Any) -> ChatProvider:
     """Return client as a ChatProvider.
 
     A ChatProvider is returned unchanged. An object with Ollama's client interface
-    (chat_once), such as OllamaClient, is wrapped in the Ollama adapter. Anything else is a
-    programming error.
+    (chat_once), such as OllamaClient, is wrapped in the Ollama adapter and, like every
+    provider CODER AI creates, in an AuditedProvider. Anything else is a programming error.
     """
     if isinstance(client, ChatProvider):
         return client
     if hasattr(client, "chat_once"):
+        from coder_ai.providers.audited import audited
         from coder_ai.providers.ollama import OllamaProvider
 
-        return OllamaProvider(client)
+        return audited(OllamaProvider(client))
     raise TypeError(f"Expected a ChatProvider, got {type(client).__name__}.")

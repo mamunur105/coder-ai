@@ -15,6 +15,8 @@ from unittest import mock
 
 import httpx
 
+import audit_isolation  # noqa: F401  Keeps tests off the real audit journal.
+
 from coder_ai.cli import main
 from coder_ai.config.settings import ConfigError, DEFAULT_CONFIG_TEMPLATE, Settings, resolve_settings
 from coder_ai.core.ollama_client import OllamaClient
@@ -35,6 +37,7 @@ from coder_ai.providers import (
     as_provider,
     create_provider,
 )
+from coder_ai.providers.audited import AuditedProvider, unwrap
 from coder_ai.providers.ollama import CAPABILITIES, OllamaProvider, map_error
 from coder_ai.tools.capability import CAP_UNSUPPORTED, CapabilityGate
 from coder_ai.tools.permissions import PermissionLevel
@@ -147,11 +150,14 @@ class ContractTests(unittest.TestCase):
             self.assertTrue(issubclass(cls, ProviderError))
 
     def test_as_provider(self) -> None:
-        """Providers pass through, Ollama-style clients are wrapped, other objects are refused."""
+        """Providers pass through, Ollama-style clients are wrapped (and audited), other
+        objects are refused."""
         provider = TextOnlyProvider()
         self.assertIs(as_provider(provider), provider)
         wrapped = as_provider(ScriptedClient([]))
-        self.assertIsInstance(wrapped, OllamaProvider)
+        self.assertIsInstance(wrapped, AuditedProvider)
+        self.assertIsInstance(unwrap(wrapped), OllamaProvider)
+        self.assertIs(as_provider(wrapped), wrapped)
         with self.assertRaises(TypeError):
             as_provider(object())
 
@@ -365,10 +371,11 @@ class ProviderSelectionTests(NoNetworkTestCase):
                 mock.patch("httpx.post", side_effect=no_network):
             provider = create_provider(Settings())
             app = CoderApp()
-        self.assertIsInstance(provider, OllamaProvider)
+        self.assertIsInstance(provider, AuditedProvider)
+        self.assertIsInstance(unwrap(provider), OllamaProvider)
         self.assertEqual((provider.info.id, provider.model, provider.info.endpoint),
                          ("ollama", "qwen2.5-coder:7b", URL))
-        self.assertIsInstance(app.provider, OllamaProvider)
+        self.assertIsInstance(unwrap(app.provider), OllamaProvider)
 
     def test_old_config_files_still_work(self) -> None:
         """A config with only [ollama] keeps working and selects Ollama."""

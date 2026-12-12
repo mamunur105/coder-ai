@@ -51,7 +51,40 @@ def _response_error(error: httpx.HTTPStatusError) -> str:
 
 
 def download_model(client: OllamaClient, name: str, on_progress: ProgressCallback) -> DownloadResult:
-    """Pull exactly one model; never retries, falls back or deletes anything."""
+    """Pull exactly one consented model; never retries, falls back or deletes anything.
+
+    The consented download is a critical audit event: it is recorded before anything is
+    pulled (AuditUnavailable is raised, and nothing downloaded, if it cannot be), and its
+    outcome afterwards.
+    """
+    from coder_ai import audit
+    from coder_ai.audit import (
+        Approval,
+        AuditEvent,
+        Channel,
+        Decision,
+        ErrorSummary,
+        Outcome,
+        ProviderIdentity,
+        Resource,
+        ResourceKind,
+    )
+
+    model = audit.identifier(name)
+    intent = AuditEvent("model.download", Outcome.REQUESTED, audit.USER,
+                        resource=Resource(ResourceKind.MODEL, model),
+                        provider=ProviderIdentity("ollama", model),
+                        approval=Approval(Decision.APPROVED, channel=Channel.CLI))
+    with audit.get_journal().critical(intent) as action:
+        result = _pull(client, name, on_progress)
+        if not result.ok:
+            action.set_outcome(Outcome.FAILED, ErrorSummary(f"download_{result.status}",
+                                                            result.error))
+    return result
+
+
+def _pull(client: OllamaClient, name: str, on_progress: ProgressCallback) -> DownloadResult:
+    """Pull the model through Ollama and return what happened."""
     succeeded = False
     try:
         for event in client.pull(name):

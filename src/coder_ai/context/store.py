@@ -9,6 +9,8 @@ from typing import Any
 
 import platformdirs
 
+from coder_ai import audit
+from coder_ai.audit import AuditEvent, Outcome, Resource, ResourceKind
 from coder_ai.config.editor import atomic_write_text
 from coder_ai.config.settings import APP_NAME
 from coder_ai.context.index import ProjectIndex
@@ -23,6 +25,14 @@ SESSIONS_DIR = "sessions"
 def context_root() -> Path:
     """Return the per-user folder that holds all project context."""
     return Path(platformdirs.user_data_dir(APP_NAME, appauthor=False)) / "context"
+
+
+def deletion(scope: str, pid: str | None, kind: ResourceKind = ResourceKind.CONTEXT
+             ) -> AuditEvent:
+    """Return the audit intent for deleting saved context (a critical event)."""
+    return AuditEvent("context.deleted", Outcome.REQUESTED, audit.USER,
+                      resource=Resource(kind, scope.replace("_", "-")),
+                      project_id=audit.project_ref(pid), metadata={"scope": scope})
 
 
 def project_id(root: Path) -> str:
@@ -147,21 +157,29 @@ class ContextStore:
 
     # Clearing ------------------------------------------------------------------------
 
+    # Each deletion is recorded in the audit journal first and not done if it cannot be
+    # (AuditUnavailable is raised); its outcome is recorded afterwards.
+
     def clear_index(self, pid: str) -> bool:
         """Delete the saved index for one project; it is rebuilt on the next scan."""
-        try:
-            self.index_path(pid).unlink()
-        except FileNotFoundError:
-            return False
+        with audit.get_journal().critical(deletion("index", pid)) as action:
+            try:
+                self.index_path(pid).unlink()
+            except FileNotFoundError:
+                action.note(count=0)
+                return False
+            action.note(count=1)
         return True
 
     def clear_sessions(self, pid: str) -> int:
         """Delete every saved session for one project; return how many were deleted."""
-        count = 0
-        for session_id in self.session_ids(pid):
-            self.session_path(pid, session_id).unlink(missing_ok=True)
-            count += 1
-        (self.project_dir(pid) / ACTIVE_FILE).unlink(missing_ok=True)
+        with audit.get_journal().critical(deletion("sessions", pid)) as action:
+            count = 0
+            for session_id in self.session_ids(pid):
+                self.session_path(pid, session_id).unlink(missing_ok=True)
+                count += 1
+            (self.project_dir(pid) / ACTIVE_FILE).unlink(missing_ok=True)
+            action.note(count=count)
         return count
 
     def clear_all(self) -> bool:
@@ -169,7 +187,8 @@ class ContextStore:
         projects = self.root / "projects"
         if not projects.is_dir() or projects.is_symlink():
             return False
-        shutil.rmtree(projects)
+        with audit.get_journal().critical(deletion("all_projects", None)):
+            shutil.rmtree(projects)
         return True
 
     def size_bytes(self) -> int:

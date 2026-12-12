@@ -3,6 +3,8 @@
 import json
 import unittest
 
+import audit_isolation  # noqa: F401  Keeps tests off the real audit journal.
+
 from coder_ai.compatibility import assess_model, evaluate
 from coder_ai.compatibility.memory import GIB, estimate_memory, parse_parameter_size
 from coder_ai.compatibility.report import format_compatibility, format_recommendation
