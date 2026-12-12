@@ -4,6 +4,7 @@ import concurrent.futures
 import json
 import threading
 import time
+from contextlib import nullcontext
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -346,16 +347,26 @@ class ToolExecutor:
         abort = threading.Event()
 
         correlation_id = audit.current_correlation_id()
+        from coder_ai.changesets.context import clear_task_scope, current_task_scope, task_scope
+        scope = current_task_scope()
 
         def invoke() -> Any:
             """Run the handler with this call's commit gate installed."""
             token = commit_gate.set((lock, abort))
+            scope_token = None
             try:
-                if correlation_id is None:
+                def _call() -> Any:
                     return spec.handler(arguments)
-                with audit.correlation(correlation_id):
-                    return spec.handler(arguments)
+
+                if correlation_id is None and scope is None:
+                    return _call()
+                with audit.correlation(correlation_id) if correlation_id else nullcontext():
+                    if scope is not None:
+                        scope_token = task_scope(scope.plan_id, scope.task_id, scope.run_id)
+                    return _call()
             finally:
+                if scope_token is not None:
+                    clear_task_scope(scope_token)
                 commit_gate.reset(token)
 
         future = self._pool.submit(invoke)

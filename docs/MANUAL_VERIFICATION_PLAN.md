@@ -115,6 +115,16 @@ Read-only tools still record one `policy.allowed` event per call. Phase 4.3 adde
 3. From an automated test or a one-off script, run a command that sleeps past the timeout; confirm the process group is gone (`ps`) and audit records `timed_out`.
 4. Confirm there is no way to pass a shell string (only command ids and validated arguments).
 
+## 8. Phase 5.2 — task execution (`plan run`)
+
+**Not run.** Use a disposable project with an approved plan and a tool-capable local model. Windows and Linux are not verified.
+
+1. `coder plan approve`, then `coder plan run T1`. Each tool call asks for approval; Reject is the default. Files change only after approval. `coder audit list` shows `task.executed` with task id, tool-call count and changeset id only (no paths or model text).
+2. After a write during the run, `list_changesets` shows one open changeset with `task_id` / `plan_id` matching the run. `rollback_changeset` with typed confirmation undoes only that task's AI edits.
+3. Interrupt the process mid-run (kill the terminal). Restart CODER AI in the project; `coder plan run T1` refuses with an interrupted record until `coder plan run T1 --recover`.
+4. With a model that failed the tool-call test (`coder models show`), `plan run` refuses before contacting the model.
+5. Cancel a long run (Ctrl+C if wired, or close the terminal) and confirm the execution is marked cancelled or failed, not succeeded.
+
 **6.0 Cloud egress gate (outline):**
 
 1. No outbound request to a non-local destination without a consent prompt (watch with a local proxy or `lsof -i`).

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from coder_ai import audit
-from coder_ai.audit import AuditEvent, Outcome
+from coder_ai.audit import AuditEvent, Outcome, current_correlation_id
 from coder_ai.untrusted import UNTRUSTED_DATA_RULES
 from coder_ai.providers.base import ChatProvider, ProviderError
 from coder_ai.providers.registry import as_provider
@@ -81,6 +81,8 @@ class ToolSession:
         message, Phase 4.2). Neither is parsed for tools. The turn's model requests and tool
         calls share one audit correlation ID.
         """
+        if current_correlation_id() is not None:
+            return self._run_turn(prompt, on_event, state, context_text, history)
         with audit.correlation(audit.new_correlation_id()):
             return self._run_turn(prompt, on_event, state, context_text, history)
 

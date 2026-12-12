@@ -223,6 +223,65 @@ class ContextManager:
         self.last_window = window
         return window
 
+    def prepare_for_task(self, task: Any, provider: Any, model: str,
+                         request: str, *, reserved_tokens: int = 0) -> BuiltContext:
+        """Build context for one plan task, prioritizing the task's file paths (Phase 5.2)."""
+        import json
+
+        from coder_ai.context.limits import tool_turn_reserved_tokens
+        from coder_ai.providers.registry import as_provider
+        from coder_ai.tools.session import SYSTEM_PROMPT as TOOL_SYSTEM_PROMPT
+
+        self.ensure_fresh()
+        window = self.window(provider, model)
+        paths = {ref.path for ref in getattr(task, "files", ())}
+        with self._lock:
+            index = self.index
+            excerpts = []
+            if index is not None:
+                wanted = min(MAX_EXCERPT_FILES, max(2, window.tokens // 1300))
+                matches = self.retriever.rank(request, index, self.session.files,
+                                              self.session.last_user_message(), limit=wanted * 2)
+                terms = [stem(term) for term in query_terms(request)]
+                for match in matches:
+                    if paths and match.path not in paths:
+                        continue
+                    found = excerpt(self.workspace, index.entries[match.path], terms,
+                                    MAX_EXCERPT_TOKENS * CHARS_PER_TOKEN)
+                    if found is None:
+                        self._dirty = True
+                        continue
+                    excerpts.append(found)
+                    if len(excerpts) >= wanted:
+                        break
+                for path in paths:
+                    if len(excerpts) >= wanted:
+                        break
+                    if path not in index.entries:
+                        continue
+                    if any(item.path == path for item in excerpts):
+                        continue
+                    found = excerpt(self.workspace, index.entries[path], terms,
+                                    MAX_EXCERPT_TOKENS * CHARS_PER_TOKEN)
+                    if found is not None:
+                        excerpts.append(found)
+            reserved = reserved_tokens
+            if reserved_tokens == 0:
+                from coder_ai.tools.builtin import builtin_registry
+                registry = builtin_registry(self.workspace)
+                definitions = json.dumps(as_provider(provider).tool_definitions(registry.specs()))
+                reserved = tool_turn_reserved_tokens(
+                    window.tokens, TOOL_SYSTEM_PROMPT + definitions,
+                    self.settings.response_tokens, 0.25)
+            built = build_context(
+                request, window, base_system="",
+                memory_text=format_memory(self.session), turns=self.session.turns,
+                overview=format_overview(index.profile if index else None, index),
+                excerpts=excerpts, tool_results=format_tool_results(self.session),
+                response_tokens=self.settings.response_tokens, reserved_tokens=reserved)
+        self.last_built = built
+        return built
+
     def prepare(self, request: str, provider: Any, model: str, *,
                 base_system: str = CHAT_SYSTEM_PROMPT, reserved_tokens: int = 0,
                 reserved_fraction: float = 0.0) -> BuiltContext:

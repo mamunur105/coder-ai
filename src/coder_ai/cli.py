@@ -147,6 +147,10 @@ def build_parser() -> argparse.ArgumentParser:
     answer.add_argument("number", type=int, help="the question number")
     answer.add_argument("text", help="your answer")
     plan_actions.add_parser("retry", help="plan the active draft's request again")
+    run = plan_actions.add_parser("run", help="run one approved task with tools (needs a tool-capable model)")
+    run.add_argument("task_id", help="task id, for example T1")
+    run.add_argument("--recover", action="store_true",
+                     help="clear an interrupted run record before starting again")
     task = plan_actions.add_parser("task", help="change a task's status yourself")
     task.add_argument("action", choices=("start", "done", "fail", "block", "unblock", "pause",
                                          "reopen", "cancel"))
@@ -901,6 +905,51 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
             plan = plans.retry(provider, provider.model)
             show(plan, format_plan_changes(None, plans.notes))
             return 1 if plan.planning_error else 0
+        elif action == "run":
+            from coder_ai.tools.builtin import builtin_registry
+            from coder_ai.tools.capability import CapabilityGate
+            from coder_ai.tools.permissions import ApprovalRequest
+
+            provider = client()
+            digest = None
+            try:
+                digest = provider.model_build(provider.model)
+            except Exception:
+                pass
+            gate = CapabilityGate()
+            capability = gate.verify(provider, provider.model, digest)
+            registry = builtin_registry(manager.workspace)
+
+            def cli_approve(request: ApprovalRequest) -> bool:
+                if as_json:
+                    return False
+                _print_report(
+                    f"Tool {request.tool} requested.\n{request.action}: {request.target}\n"
+                    f"{request.impact}")
+                return _confirm(f"Approve {request.tool} for this task?")
+
+            result = plans.run_task(
+                args.task_id, provider, provider.model, registry, cli_approve, capability,
+                recover=args.recover)
+            if as_json:
+                print(json_text({
+                    "task": result.task_id,
+                    "execution": {
+                        "status": result.execution.status,
+                        "tool_calls": result.execution.tool_calls,
+                        "changeset_id": result.execution.changeset_id,
+                        "summary": result.execution.summary,
+                    },
+                    "error": result.error,
+                }))
+            else:
+                print(f"{result.task_id} run {result.execution.status} "
+                      f"({result.execution.tool_calls} tool calls).")
+                if result.execution.summary:
+                    _print_report(result.execution.summary)
+                if result.error:
+                    _print_report(result.error, file=sys.stderr)
+            return 0 if result.execution.status == "succeeded" else 1
         elif action == "task":
             _print_report(format_task(plans.task_action(args.action, args.task_id, args.note)))
         elif action == "priority":

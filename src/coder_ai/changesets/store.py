@@ -14,6 +14,7 @@ from typing import Any
 
 import platformdirs
 
+from coder_ai.changesets.context import current_task_scope
 from coder_ai.config.editor import atomic_write_text
 from coder_ai.config.settings import APP_NAME
 
@@ -64,6 +65,9 @@ class Changeset:
     created_at: str
     updated_at: str
     entries: tuple[FileEntry, ...]
+    plan_id: str | None = None
+    task_id: str | None = None
+    run_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -120,6 +124,9 @@ def _changeset_from_dict(data: dict[str, Any]) -> Changeset:
         created_at=str(data["created_at"]),
         updated_at=str(data["updated_at"]),
         entries=entries,
+        plan_id=data.get("plan_id"),
+        task_id=data.get("task_id"),
+        run_id=data.get("run_id"),
     )
 
 
@@ -131,6 +138,9 @@ def _changeset_to_dict(changeset: Changeset) -> dict[str, Any]:
         "status": changeset.status,
         "created_at": changeset.created_at,
         "updated_at": changeset.updated_at,
+        "plan_id": changeset.plan_id,
+        "task_id": changeset.task_id,
+        "run_id": changeset.run_id,
         "entries": [
             {
                 "entry_id": entry.entry_id,
@@ -247,10 +257,14 @@ class ChangesetStore:
         with lock:
             self._ensure_dirs()
             existing = self._read_manifest_file(path)
+            scope = current_task_scope()
             if existing is None:
                 created = _now()
                 changeset = Changeset(
-                    changeset_id, correlation_id, STATUS_OPEN, created, created, ())
+                    changeset_id, correlation_id, STATUS_OPEN, created, created, (),
+                    plan_id=scope.plan_id if scope else None,
+                    task_id=scope.task_id if scope else None,
+                    run_id=scope.run_id if scope else None)
             else:
                 changeset = _changeset_from_dict(existing)
                 if changeset.status != STATUS_OPEN:
@@ -278,6 +292,9 @@ class ChangesetStore:
                 changeset.created_at,
                 _now(),
                 changeset.entries + (entry,),
+                plan_id=changeset.plan_id or (scope.plan_id if scope else None),
+                task_id=changeset.task_id or (scope.task_id if scope else None),
+                run_id=changeset.run_id or (scope.run_id if scope else None),
             )
             self._save(updated)
             return updated

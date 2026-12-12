@@ -268,6 +268,9 @@ CATALOGUE: dict[str, EventSpec] = {spec.type: spec for spec in (
     _spec("changeset.rollback", Category.TOOL, Importance.CRITICAL, (Action.RUN,),
           {O.REQUESTED, O.SUCCEEDED, O.FAILED, O.REFUSED, O.TIMED_OUT, O.CANCELLED},
           {"changeset_id": str, "files": int, "conflicts": int}, {ResourceKind.CHANGESET}),
+    _spec("task.executed", Category.USER, Importance.CRITICAL, (Action.RUN,),
+          {O.SUCCEEDED, O.FAILED, O.CANCELLED},
+          {"task": str, "tool_calls": int, "changeset_id": str}, {ResourceKind.PLAN}),
 )}
 del O
 

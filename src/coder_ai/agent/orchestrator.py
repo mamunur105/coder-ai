@@ -105,7 +105,13 @@ class PlanOrchestrator:
         """Load the project's active plan, if one is saved."""
         if self.context.available:
             with self._lock:
-                self.plan = self.store.active(self.project_id)
+                from coder_ai.agent.runner import heal_interrupted_executions
+
+                plan = self.store.active(self.project_id)
+                if plan is not None:
+                    healed = heal_interrupted_executions(plan)
+                    plan = self._save(healed) if healed is not plan else healed
+                self.plan = plan
         return self.plan
 
     def _save(self, plan: Plan) -> Plan:
@@ -386,3 +392,36 @@ class PlanOrchestrator:
     def next_task(self) -> Task | None:
         """Return the task to work on next, if the plan is approved."""
         return next_task(self._active())
+
+    def run_task(
+        self,
+        task_id: str,
+        provider: Any,
+        model: str,
+        registry: Any,
+        approver: Any,
+        capability: Any,
+        *,
+        recover: bool = False,
+        cancel: threading.Event | None = None,
+    ) -> Any:
+        """Run one task with tools; saves the plan and returns TaskRunResult."""
+        from coder_ai.agent.runner import run_task as execute_task
+
+        if recover:
+            task = self._active().task(task_id)
+            if task and task.execution is not None:
+                from dataclasses import replace as dc_replace
+
+                from coder_ai.agent.schema import EXEC_INTERRUPTED
+
+                if task.execution.status == EXEC_INTERRUPTED:
+                    cleared = dc_replace(task, execution=None)
+                    plan = dc_replace(self._active(), tasks=tuple(
+                        cleared if item.id == task.id else item for item in self._active().tasks))
+                    self._save(plan)
+        result = execute_task(
+            self._active(), task_id, self.context, provider, model, registry, approver,
+            capability, recover=recover, cancel=cancel)
+        self._save(result.plan)
+        return result

@@ -46,7 +46,7 @@ These version-controlled documents are the source of truth for the project. Read
 - Project context: CODER AI scans the project folder read-only, detects its type, languages, frameworks and layout, and adds the most relevant files to each request (`coder context`, `/project`)
 - Conversation memory per project: earlier messages, the active task, requirements, decisions and open items are saved locally and resumed next time (`/session`, `/new`, `/clear`)
 - Context budget: requests are fitted to the model's real context window, and the UI says what did not fit
-- Planning: the local model turns a development request into a reviewable plan of small tasks with dependencies, acceptance criteria and verification steps; CODER AI validates it, keeps it a draft until you approve it, and tracks the task states you set (`coder plan`, `/plan`). Planning never edits files or runs anything
+- Planning: the local model turns a development request into a reviewable plan of small tasks with dependencies, acceptance criteria and verification steps; CODER AI validates it, keeps it a draft until you approve it, and tracks the task states you set (`coder plan`, `/plan`). Planning itself never edits files; after approval you can run one task at a time with tools (`coder plan run TASK`), with the same per-call approvals as chat
 - Approved file writes: `create_file`, `write_file` and `edit_file` change text inside the project only after you approve that one call (`write_file` and `edit_file` also require typing `approve`). They do not follow symlinks or leave the project. `rollback_changeset` can undo an AI write (not Git); it refuses if you edited the file since
 - Configurable Ollama host and model, stored outside the repository
 - Audit journal: a local, append-only record of model requests, tool calls, approvals and protected changes, without prompts, code or credentials (`coder audit`; see [Audit journal](#audit-journal))
@@ -111,6 +111,8 @@ coder context clear [--sessions]  # delete the saved index (and conversations)
 coder plan create "add a CSV export"  # ask the local model for a draft plan
 coder plan [status]    # progress, dependencies and the next task (add --json)
 coder plan approve     # approve the draft after reviewing it (asks first)
+coder plan run T1          # run one approved task with tools (needs a tool-capable model)
+coder plan run T1 --recover  # clear an interrupted run record, then retry
 coder plan task done T1 "tests pass"  # mark a task as you work through it
 coder plan replan "also export JSON"  # revise the plan; finished tasks are kept
 coder audit [status]  # where the audit journal is, its head and health

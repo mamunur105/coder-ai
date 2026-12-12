@@ -27,6 +27,13 @@ FAILED = "failed"
 CANCELLED = "cancelled"
 TASK_STATUSES = (PENDING, READY, IN_PROGRESS, BLOCKED, COMPLETED, FAILED, CANCELLED)
 
+EXEC_RUNNING = "running"
+EXEC_SUCCEEDED = "succeeded"
+EXEC_FAILED = "failed"
+EXEC_CANCELLED = "cancelled"
+EXEC_INTERRUPTED = "interrupted"
+EXEC_STATUSES = (EXEC_RUNNING, EXEC_SUCCEEDED, EXEC_FAILED, EXEC_CANCELLED, EXEC_INTERRUPTED)
+
 PRIORITIES = ("high", "medium", "low")
 COMPLEXITIES = ("small", "medium", "large", "unknown")
 UNKNOWN = "unknown"
@@ -173,6 +180,34 @@ class Question:
 
 
 @dataclass(frozen=True)
+class TaskExecution:
+    """One tool-driven attempt to carry out a task (Phase 5.2)."""
+
+    run_id: str
+    changeset_id: str
+    started_at: str
+    ended_at: str | None
+    status: str
+    tool_calls: int
+    summary: str
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "TaskExecution":
+        """Rebuild from stored data."""
+        data = _object(data, "execution", ("run_id", "changeset_id", "started_at", "ended_at",
+                                           "status", "tool_calls", "summary"))
+        return cls(
+            _text(data["run_id"], "run_id"),
+            _text(data["changeset_id"], "changeset_id"),
+            _text(data["started_at"], "started_at"),
+            _text(data.get("ended_at"), "ended_at", allow_none=True),
+            _choice(data["status"], "execution status", EXEC_STATUSES),
+            _int(data["tool_calls"], "tool_calls"),
+            _text(data["summary"], "execution summary"),
+        )
+
+
+@dataclass(frozen=True)
 class Completion:
     """Who marked a task done, when, and their note. CODER AI does not verify it."""
 
@@ -212,6 +247,7 @@ class Task:
     completion: Completion | None = None
     source: str = SOURCE_MODEL
     revision: int = 1
+    execution: TaskExecution | None = None
 
     @property
     def number(self) -> int:
@@ -224,7 +260,8 @@ class Task:
         names = ("id", "plan_id", "title", "description", "objective", "priority", "status",
                  "depends_on", "files", "required_information", "constraints",
                  "acceptance_criteria", "verification", "complexity", "created_at", "updated_at")
-        data = _object(data, "task", names, ("status_reason", "completion", "source", "revision"))
+        data = _object(data, "task", names,
+                       ("status_reason", "completion", "source", "revision", "execution"))
         task_id = _text(data["id"], "task id")
         if not TASK_ID.match(task_id):
             raise PlanDataError(f"invalid task id {task_id!r}")
@@ -248,6 +285,8 @@ class Task:
             completion=Completion.from_dict(completion) if completion is not None else None,
             source=_choice(data.get("source", SOURCE_MODEL), "task source", SOURCES),
             revision=_int(data.get("revision", 1), "task revision"),
+            execution=TaskExecution.from_dict(data["execution"])
+            if data.get("execution") is not None else None,
         )
 
 
