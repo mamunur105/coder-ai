@@ -58,6 +58,7 @@ class TaskRunResult:
     failure_classification: Any | None = None
     retry_rounds: int = 0
     ai_review: Any | None = None
+    supervisor_decision: Any | None = None
 
 
 def heal_interrupted_executions(plan: Plan) -> Plan:

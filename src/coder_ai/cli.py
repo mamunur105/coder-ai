@@ -175,6 +175,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     plan_review.add_argument("--yes", action="store_true", help="approve egress without prompting")
     plan_review.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    coordinate = plan_actions.add_parser(
+        "coordinate",
+        help="run ready tasks sequentially in dependency order (Phase 8.3)",
+    )
+    coordinate.add_argument("--recover", action="store_true",
+                            help="clear interrupted run records before starting")
+    coordinate.add_argument("--no-verify", action="store_true",
+                            help="skip deterministic verification after each task")
+    coordinate.add_argument("--no-retry", action="store_true",
+                            help="disable automatic safe execution retries")
+    coordinate.add_argument("--review", action="store_true",
+                            help="run AI review after each task passes verification")
+    coordinate.add_argument("--review-provider", metavar="PROVIDER",
+                            help="review provider for --review")
+    coordinate.add_argument("--yes", action="store_true",
+                            help="approve egress transfers without prompting")
+    coordinate.add_argument("--json", action="store_true", help="print machine-readable JSON")
     verify = plan_actions.add_parser("verify", help="re-run deterministic verification for a task")
     route = plan_actions.add_parser(
         "route",
@@ -1217,6 +1234,73 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
                 for item in review.findings:
                     print(f"- [{item.severity}] {item.title} ({item.category})")
             return 0 if review.status == "passed" else 1
+        elif action == "coordinate":
+            from coder_ai.providers import egress_gate
+            from coder_ai.review.config import load_reviewer_settings
+            from coder_ai.tools.builtin import builtin_registry
+            from coder_ai.tools.capability import CapabilityGate
+            from coder_ai.tools.permissions import ApprovalRequest
+
+            provider = client()
+            digest = None
+            try:
+                digest = provider.model_build(provider.model)
+            except Exception:
+                pass
+            gate = CapabilityGate()
+            capability = gate.verify(provider, provider.model, digest)
+            registry = builtin_registry(manager.workspace)
+
+            def cli_approve(request: ApprovalRequest) -> bool:
+                if args.json:
+                    return False
+                _print_report(
+                    f"Tool {request.tool} requested.\n{request.action}: {request.target}\n"
+                    f"{request.impact}")
+                return _confirm(f"Approve {request.tool} for this task?")
+
+            review_settings = load_reviewer_settings()
+            previous_egress = egress_gate.egress_approver()
+            review_approver = None
+            if args.review or args.review_provider or review_settings.enabled:
+                def review_approver(view: egress_gate.EgressConsentView) -> bool:
+                    if args.yes or args.json:
+                        return args.yes
+                    _print_report(view.preview)
+                    return _confirm("Send this review packet to the external reviewer?")
+
+                egress_gate.set_egress_approver(review_approver)
+            try:
+                outcome = plans.coordinate_plan(
+                    provider, provider.model, registry, cli_approve, capability,
+                    verify=not args.no_verify,
+                    allow_retry=not args.no_retry,
+                    ai_review=args.review or review_settings.enabled,
+                    review_provider=args.review_provider,
+                    egress_approver=review_approver,
+                    recover=args.recover,
+                )
+            finally:
+                if review_approver is not None:
+                    egress_gate.set_egress_approver(previous_egress)
+            report = outcome.report
+            if args.json:
+                print(json.dumps({
+                    "summary": report.summary(),
+                    "attempted": report.attempted,
+                    "succeeded": report.succeeded,
+                    "failed": report.failed,
+                    "skipped": report.skipped,
+                    "blocked": report.blocked,
+                    "stopped_reason": report.stopped_reason,
+                    "entries": [
+                        {"task": entry.task_id, "action": entry.action, "detail": entry.detail}
+                        for entry in report.entries
+                    ],
+                }, indent=2))
+            else:
+                print(report.summary())
+            return 0 if report.failed == 0 and report.stopped_reason is None else 1
         elif action == "run":
             from coder_ai.review.config import load_reviewer_settings
             from coder_ai.tools.builtin import builtin_registry
@@ -1308,6 +1392,8 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
                     _print_report(result.failure_classification.summary())
                 if result.ai_review is not None:
                     print(f"AI review: {result.ai_review.status} — {result.ai_review.summary}")
+                if result.supervisor_decision is not None:
+                    _print_report(result.supervisor_decision.summary())
                 if result.error:
                     _print_report(result.error, file=sys.stderr)
             if result.ai_review is not None and result.ai_review.status in ("failed", "refused"):

@@ -425,6 +425,7 @@ class PlanOrchestrator:
         ai_review: bool = False,
         review_provider: str | None = None,
         egress_approver: Any | None = None,
+        apply_supervisor: bool = True,
     ) -> Any:
         """Run one task with tools; saves the plan and returns TaskRunResult."""
         from dataclasses import replace as dc_replace
@@ -441,9 +442,19 @@ class PlanOrchestrator:
             retry_decision_message,
         )
         from coder_ai.agent.runner import run_task as execute_task
-        from coder_ai.agent.schema import EXEC_SUCCEEDED, PLAN_APPROVED, VERIF_PASSED
+        from coder_ai.agent.schema import (
+            COMPLETED,
+            EXEC_SUCCEEDED,
+            PLAN_APPROVED,
+            SOURCE_VERIFICATION,
+            TaskSupervisorRecord,
+            VERIF_PASSED,
+            now,
+        )
         from coder_ai.agent.verification import verify_task
         from coder_ai.review.config import load_reviewer_settings
+        from coder_ai.supervisor.audit import record_supervisor_evaluation
+        from coder_ai.supervisor.evaluate import evaluate_task
 
         if recover:
             task = self._active().task(task_id)
@@ -520,9 +531,15 @@ class PlanOrchestrator:
             plan = self._save(plan)
             retry_rounds += 1
         verification = None
+        will_review = False
+        if verify and result.execution.status == EXEC_SUCCEEDED and not (cancel and cancel.is_set()):
+            will_review = bool(ai_review or load_reviewer_settings().enabled)
         if (verify and result.execution.status == EXEC_SUCCEEDED
                 and not (cancel and cancel.is_set())):
-            verified = verify_task(plan, task_id, self.context.workspace, cancel=cancel)
+            verified = verify_task(
+                plan, task_id, self.context.workspace, cancel=cancel,
+                auto_complete=not (apply_supervisor or will_review),
+            )
             plan = verified.plan
             verification = verified.verification
             if verification.status != VERIF_PASSED:
@@ -554,6 +571,50 @@ class PlanOrchestrator:
             )
             plan = reviewed.plan
             ai_review_record = reviewed.review
+        supervisor_decision = None
+        if apply_supervisor:
+            task_now = plan.task(task_id)
+            if task_now is not None:
+                supervisor_decision = evaluate_task(task_now)
+                record_supervisor_evaluation(
+                    plan_id=plan.id,
+                    task_id=task_id,
+                    decision=supervisor_decision,
+                    project_id=self.context.project_id,
+                )
+                stamp = now()
+                record = TaskSupervisorRecord(
+                    stamp,
+                    supervisor_decision.outcome,
+                    supervisor_decision.primary_reason,
+                    supervisor_decision.requires_user,
+                    supervisor_decision.may_mark_complete,
+                )
+                from dataclasses import replace as dc_replace_task
+
+                plan = dc_replace(
+                    plan,
+                    tasks=tuple(
+                        dc_replace_task(task_now, supervisor=record)
+                        if item.id == task_id
+                        else item
+                        for item in plan.tasks
+                    ),
+                )
+                if (
+                    result.execution.status == EXEC_SUCCEEDED
+                    and supervisor_decision.may_mark_complete
+                    and verification is not None
+                    and verification.status == VERIF_PASSED
+                    and task_now.status != COMPLETED
+                ):
+                    plan = transition(
+                        plan,
+                        task_id,
+                        COMPLETED,
+                        note="Verification passed; supervisor accepted.",
+                        completed_by=SOURCE_VERIFICATION,
+                    )
         plan = self._save(plan)
         return dc_replace(
             result,
@@ -562,6 +623,7 @@ class PlanOrchestrator:
             failure_classification=classification,
             retry_rounds=retry_rounds,
             ai_review=ai_review_record,
+            supervisor_decision=supervisor_decision,
         )
 
     def run_ai_review(
@@ -594,3 +656,25 @@ class PlanOrchestrator:
         result = run_verify(self._active(), task_id, self.context.workspace, cancel=cancel)
         self._save(result.plan)
         return result
+
+    def coordinate_plan(
+        self,
+        provider: Any,
+        model: str,
+        registry: Any,
+        approver: Any,
+        capability: Any,
+        **kwargs: Any,
+    ) -> Any:
+        """Run tasks sequentially in dependency order (Phase 8.3)."""
+        from coder_ai.coordination.coordinator import coordinate_plan_sequential
+
+        return coordinate_plan_sequential(
+            self,
+            provider=provider,
+            model=model,
+            registry=registry,
+            approver=approver,
+            capability=capability,
+            **kwargs,
+        )

@@ -391,6 +391,38 @@ class TaskAiReview:
 
 AI_REVIEW_STATUSES = ("passed", "failed", "refused", "skipped")
 
+SUPERVISOR_RECORD_OUTCOMES = ("accept", "needs_user", "halt", "blocked")
+
+
+@dataclass(frozen=True)
+class TaskSupervisorRecord:
+    """Latest supervisor evaluation stored on a task (Phase 8.2)."""
+
+    at: str
+    outcome: str
+    primary_reason: str
+    requires_user: bool
+    may_mark_complete: bool
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "TaskSupervisorRecord":
+        """Rebuild from stored data."""
+        data = _object(
+            data, "supervisor",
+            ("at", "outcome", "primary_reason", "requires_user", "may_mark_complete"),
+        )
+        if not isinstance(data["requires_user"], bool):
+            raise PlanDataError("supervisor requires_user must be true or false")
+        if not isinstance(data["may_mark_complete"], bool):
+            raise PlanDataError("supervisor may_mark_complete must be true or false")
+        return cls(
+            _text(data["at"], "at"),
+            _text(data["outcome"], "outcome"),
+            _text(data["primary_reason"], "primary_reason"),
+            data["requires_user"],
+            data["may_mark_complete"],
+        )
+
 
 @dataclass(frozen=True)
 class Completion:
@@ -438,6 +470,7 @@ class Task:
     failure_history: tuple[TaskFailureRecord, ...] = ()
     retry_state: TaskRetryState | None = None
     ai_review: TaskAiReview | None = None
+    supervisor: TaskSupervisorRecord | None = None
 
     @property
     def number(self) -> int:
@@ -452,7 +485,8 @@ class Task:
                  "acceptance_criteria", "verification", "complexity", "created_at", "updated_at")
         data = _object(data, "task", names,
                        ("status_reason", "completion", "source", "revision", "execution",
-                        "verification_record", "failure_history", "retry_state", "ai_review"))
+                        "verification_record", "failure_history", "retry_state", "ai_review",
+                        "supervisor"))
         task_id = _text(data["id"], "task id")
         if not TASK_ID.match(task_id):
             raise PlanDataError(f"invalid task id {task_id!r}")
@@ -488,6 +522,8 @@ class Task:
             if data.get("retry_state") is not None else None,
             ai_review=TaskAiReview.from_dict(data["ai_review"])
             if data.get("ai_review") is not None else None,
+            supervisor=TaskSupervisorRecord.from_dict(data["supervisor"])
+            if data.get("supervisor") is not None else None,
         )
 
 

@@ -174,6 +174,33 @@ TASK_FAILURE_CATEGORIES = frozenset({
 })
 TASK_RETRY_ACTIONS = frozenset({"retry", "stop"})
 TASK_AI_REVIEW_STATUSES = frozenset({"passed", "failed", "refused", "skipped"})
+SUPERVISOR_OUTCOMES_META = frozenset({"accept", "needs_user", "halt", "blocked"})
+SUPERVISOR_REASONS_META = frozenset({
+    "execution_succeeded",
+    "execution_failed",
+    "execution_cancelled",
+    "execution_interrupted",
+    "verification_passed",
+    "verification_failed",
+    "verification_unavailable",
+    "verification_not_run",
+    "review_passed",
+    "review_findings_blocking",
+    "review_refused",
+    "review_not_run",
+    "retry_limit_reached",
+    "policy_failure_recorded",
+    "task_not_runnable",
+    "dependencies_unmet",
+})
+COORDINATION_MODES = frozenset({"sequential"})
+COORD_SKIP_REASONS_META = frozenset({
+    "completed",
+    "cancelled",
+    "blocked",
+    "dependency_failed",
+    "not_ready",
+})
 TASK_RETRY_REASONS = frozenset({
     "safe_local_retry",
     "not_eligible",
@@ -329,6 +356,23 @@ CATALOGUE: dict[str, EventSpec] = {spec.type: spec for spec in (
           {O.SUCCEEDED, O.FAILED, O.REFUSED},
           {"task": str, "provider": str, "status": TASK_AI_REVIEW_STATUSES,
            "findings": int, "critical": int, "error": int, "warn": int},
+          {ResourceKind.PLAN}),
+    _spec("supervisor.evaluated", Category.USER, Importance.NORMAL, (Action.DECIDE,),
+          {O.SUCCEEDED, O.FAILED, O.REFUSED},
+          {"task": str, "outcome": SUPERVISOR_OUTCOMES_META, "reason": SUPERVISOR_REASONS_META,
+           "requires_user": bool, "may_complete": bool, "recommendations": int},
+          {ResourceKind.PLAN}),
+    _spec("coordination.started", Category.USER, Importance.NORMAL, (Action.REQUEST,),
+          {O.REQUESTED},
+          {"tasks": int, "mode": COORDINATION_MODES},
+          {ResourceKind.PLAN}),
+    _spec("coordination.completed", Category.USER, Importance.NORMAL, (Action.RUN,),
+          {O.SUCCEEDED, O.FAILED},
+          {"attempted": int, "succeeded": int, "failed": int, "stopped": bool},
+          {ResourceKind.PLAN}),
+    _spec("coordination.task_skipped", Category.USER, Importance.NORMAL, (Action.REFUSE,),
+          {O.REFUSED},
+          {"task": str, "reason": COORD_SKIP_REASONS_META},
           {ResourceKind.PLAN}),
     _spec("task.verified", Category.USER, Importance.CRITICAL, (Action.VERIFY,),
           {O.SUCCEEDED, O.FAILED, O.CANCELLED, O.REFUSED},
