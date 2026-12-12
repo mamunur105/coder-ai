@@ -144,6 +144,13 @@ Read-only tools still record one `policy.allowed` event per call. Phase 4.3 adde
 5. With audit journal unavailable, confirm transfer is refused.
 6. `tests/test_provider_conformance.py` must stay green in CI.
 
+**6.1 Claude Code reviewer (automated tests on macOS; live checks not run):**
+
+1. `coder review status` with `claude` installed shows version and required flags; without `claude` it reports disabled.
+2. `coder review run --packet-file /tmp/packet.txt` shows egress preview; denying sends nothing (`egress.decided` denied).
+3. Wrapper script as `claude` proves argv excludes forbidden flags, cwd is under `/tmp`, and `ANTHROPIC_API_KEY` is not in the child environment (see automated tests).
+4. Invalid JSON from the reviewer is refused with a non-zero exit code.
+
 **8.1 Claude Code reviewer (outline; requires owner authorization because it uses the real subscription):**
 
 1. `claude` missing or logged out → reported as unavailable; no fallback.

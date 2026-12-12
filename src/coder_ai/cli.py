@@ -177,6 +177,31 @@ def build_parser() -> argparse.ArgumentParser:
     for sub in (create, plan_show, plan_list, plan_validate, plan_status, plan_next, replan, answer):
         sub.add_argument("--json", action="store_true", help="print machine-readable JSON")
 
+    review_cmd = commands.add_parser(
+        "review",
+        help="run an external read-only reviewer (Claude Code CLI)",
+        description="Send a CODER AI-built review packet to Claude Code in prompt-only mode. "
+                    "Nothing runs until you approve the egress transfer. This is not a chat "
+                    "provider and does not modify your project.",
+    )
+    review_actions = review_cmd.add_subparsers(dest="review_action", metavar="ACTION")
+    review_actions.add_parser(
+        "status",
+        help="show whether the Claude Code reviewer is available on this machine",
+    )
+    review_run = review_actions.add_parser(
+        "run",
+        help="run one review (requires egress consent)",
+    )
+    review_run.add_argument("--task", metavar="TASK_ID",
+                          help="build the packet from a task on the active plan")
+    review_run.add_argument("--packet-file", type=Path, metavar="PATH",
+                            help="read the packet body from a text file instead of a task")
+    review_run.add_argument("--yes", action="store_true",
+                            help="approve the egress transfer without prompting")
+    review_run.add_argument("--json", action="store_true",
+                            help="print findings as JSON")
+
     provider = commands.add_parser(
         "provider",
         help="show or choose the AI provider and manage provider API keys",
@@ -773,6 +798,112 @@ def _audit_archive(journal, yes: bool) -> int:
     _print_report(f"Archived journal {result.previous_journal_id} (head {result.previous_head_seq}, "
                   f"{result.previous_verified}) as {_home_relative(store.archive_directory / result.archive_name)}.\n"
                   f"New journal: {result.new_journal_id}.")
+    return 0
+
+
+def run_review(action: str | None, args: argparse.Namespace) -> int:
+    """External read-only review (Phase 6.1). Exit codes: 0 ok, 1 failed/refused, 2 config."""
+    from coder_ai.agent import PlanOrchestrator, PlanError
+    from coder_ai.models.report import json_text
+    from coder_ai.providers import egress_gate
+    from coder_ai.providers.claude_code.probe import probe_claude_cli
+    from coder_ai.providers.claude_code.reviewer import ReviewerError, create_claude_code_reviewer
+    from coder_ai.review.packet import ReviewPacket
+    from coder_ai.review.service import run_claude_review, run_claude_review_for_task
+
+    action = action or "status"
+    if action == "status":
+        probe = probe_claude_cli()
+        lines = [
+            f"Claude Code reviewer: {'available' if probe.enabled else 'disabled'}",
+        ]
+        if probe.version:
+            lines.append(f"CLI version: {probe.version}")
+        if probe.executable:
+            lines.append(f"Executable: {probe.executable}")
+        if probe.reason:
+            lines.append(f"Note: {probe.reason}")
+        lines.append(
+            "Usage limits and terms are governed by Anthropic's current plan; CODER AI does "
+            "not promise unlimited CLI use.")
+        _print_report("\n".join(lines))
+        return 0 if probe.enabled else 1
+
+    if action != "run":
+        _print_report("Unknown review action. Try: coder review status | coder review run",
+                      file=sys.stderr)
+        return 1
+
+    previous = egress_gate.egress_approver()
+
+    def approver(view: egress_gate.EgressConsentView) -> bool:
+        if args.yes:
+            return True
+        _print_report(view.preview)
+        return _confirm("Send this review packet to Claude Code?")
+
+    egress_gate.set_egress_approver(approver)
+    try:
+        probe = probe_claude_cli()
+        reviewer = create_claude_code_reviewer(probe=probe)
+        available = reviewer.availability()
+        if not available.available:
+            _print_report(available.reason or "Claude Code reviewer is not available.",
+                          file=sys.stderr)
+            return 1
+        if args.packet_file and args.task:
+            _print_report("Use either --task or --packet-file, not both.", file=sys.stderr)
+            return 1
+        if args.packet_file:
+            text = args.packet_file.read_text(encoding="utf-8")
+            packet = ReviewPacket(title=args.packet_file.name, body=text)
+            result = run_claude_review(reviewer, packet)
+        elif args.task:
+            manager, code = _context_manager()
+            if manager is None:
+                return code
+            plans = PlanOrchestrator(manager)
+            plans.load()
+            if plans.plan is None:
+                raise PlanError("There is no active plan.")
+            result = run_claude_review_for_task(reviewer, plans.plan, args.task, manager.workspace.root)
+        else:
+            _print_report("coder review run needs --task TASK_ID or --packet-file PATH.",
+                          file=sys.stderr)
+            return 1
+    except (PlanError, ReviewerError, OSError) as error:
+        _print_report(f"Review failed: {error}", file=sys.stderr)
+        return 1
+    finally:
+        egress_gate.set_egress_approver(previous)
+
+    if args.json:
+        payload = {
+            "findings": [
+                {
+                    "severity": item.severity,
+                    "claim": item.claim,
+                    "file": item.file,
+                    "line": item.line,
+                    "evidence": item.evidence,
+                }
+                for item in result.findings.findings
+            ],
+            "duration_seconds": result.duration_seconds,
+            "cli_version": result.cli_version,
+        }
+        print(json_text(payload))
+    else:
+        _print_report(f"Review completed in {result.duration_seconds:.1f}s "
+                      f"({len(result.findings.findings)} finding(s)).")
+        for index, item in enumerate(result.findings.findings, start=1):
+            location = ""
+            if item.file:
+                location = f" ({item.file}"
+                if item.line is not None:
+                    location += f":{item.line}"
+                location += ")"
+            _print_report(f"{index}. [{item.severity}]{location} {item.claim}")
     return 0
 
 
@@ -1513,6 +1644,9 @@ def _run(args: argparse.Namespace) -> int:
 
     if args.command == "provider":
         return run_provider(args.provider_action, args)
+
+    if args.command == "review":
+        return run_review(args.review_action, args)
 
     if args.command == "audit":
         return run_audit(args.audit_action, args)

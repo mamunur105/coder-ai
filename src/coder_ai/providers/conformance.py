@@ -10,6 +10,16 @@ class ConformanceError(Exception):
     """A provider adapter failed the conformance suite."""
 
 
+def assert_claude_reviewer_enabled(reviewer: object) -> None:
+    """Require Claude Code reviewer to be disabled when capabilities are unproven."""
+    from coder_ai.providers.claude_code.reviewer import ClaudeCodeReviewer
+
+    if not isinstance(reviewer, ClaudeCodeReviewer):
+        raise ConformanceError("Expected a ClaudeCodeReviewer instance.")
+    if reviewer.availability().available and not gate_operational():
+        raise ConformanceError("Claude reviewer cannot be enabled without the egress gate.")
+
+
 def assert_egress_protected(provider: ChatProvider) -> None:
     """Require non-local providers to be wrapped in EgressGatedProvider."""
     if provider.info.local:

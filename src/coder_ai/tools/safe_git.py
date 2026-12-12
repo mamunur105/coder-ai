@@ -398,7 +398,8 @@ def parse_status(stdout: bytes, truncated: bool) -> GitStatus:
     return GitStatus(branch, changes, truncated)
 
 
-def _record(error: BaseException | None, status: GitStatus | None = None) -> None:
+def _record(error: BaseException | None, status: GitStatus | None = None,
+            *, operation: str = "status") -> None:
     """Record a Git inspection, or a Git safety refusal, in the audit journal.
 
     Inspections are diagnostic events; a safety refusal is a critical security event. Only
@@ -417,11 +418,13 @@ def _record(error: BaseException | None, status: GitStatus | None = None) -> Non
         event = AuditEvent("git.inspected", Outcome.TIMED_OUT if timed_out else Outcome.FAILED,
                            audit.actor("safe_git"), resource=resource,
                            error=ErrorSummary("git_error", str(error)),
-                           metadata={"operation": "status"})
+                           metadata={"operation": operation})
     else:
         event = AuditEvent("git.inspected", Outcome.SUCCEEDED, audit.actor("safe_git"),
                            resource=resource,
-                           metadata={"operation": "status", "repository": status is not None,
+                           metadata={"operation": operation,
+                                     "repository": status is not None if operation == "status"
+                                     else True,
                                      "truncated": bool(status and status.truncated)})
     audit.get_journal().record(event)
 
@@ -440,12 +443,16 @@ class SafeGit:
             raise
         self.timeout = timeout
 
-    def _run(self, repository: GitRepository, *arguments: str) -> GitOutput:
+    def _run(self, repository: GitRepository, *arguments: str,
+             max_stdout: int | None = None) -> GitOutput:
         """Run one Git command against a checked repository, with a throwaway HOME."""
         git = self.git
+        options: dict = {}
+        if max_stdout is not None:
+            options["max_stdout"] = max_stdout
         with tempfile.TemporaryDirectory(prefix="coder-ai-git-home-") as home:
             return run_bounded(git_command(git, *arguments), self.root,
-                               git_environment(repository, git, home), self.timeout)
+                               git_environment(repository, git, home), self.timeout, **options)
 
     def status(self) -> GitStatus | None:
         """Return the branch and changed files, or None when this is not a repository."""
@@ -471,3 +478,32 @@ class SafeGit:
                 return None
             raise GitError(f"git status failed: {message or 'no details'}")
         return parse_status(output.stdout, output.truncated)
+
+    def diff_summary(self, *, max_bytes: int = 200_000) -> str | None:
+        """Return a bounded unified diff for the working tree, or None when not a repository."""
+        try:
+            text = self._diff_summary(max_bytes)
+        except GitError as error:
+            _record(error, operation="diff")
+            raise
+        _record(None, operation="diff")
+        return text
+
+    def _diff_summary(self, max_bytes: int) -> str | None:
+        repository = find_repository(self.root)
+        if repository is None:
+            return None
+        check_configuration(repository)
+        output = self._run(repository, "diff", "--no-ext-diff", "--", ".",
+                           max_stdout=max_bytes + 1)
+        if output.returncode not in (0, 1) and not output.truncated:
+            message = clean_message(output.stderr.decode("utf-8", "replace"))
+            if "not a git repository" in message.lower():
+                return None
+            raise GitError(f"git diff failed: {message or 'no details'}")
+        text = output.stdout.decode("utf-8", "replace")
+        if output.truncated and len(text) > max_bytes:
+            text = text[:max_bytes] + "\n[... diff truncated ...]"
+        elif len(text) > max_bytes:
+            text = text[:max_bytes] + "\n[... diff truncated ...]"
+        return text if text.strip() else None

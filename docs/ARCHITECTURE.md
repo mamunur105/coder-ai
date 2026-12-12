@@ -57,7 +57,7 @@ Legend: **Implemented** = in code with tests · **Partial** = foundation exists,
 | Secure Git invocation (untrusted repository configuration) | Implemented (3.0, task 1) | `tools/safe_git.py`, tests in `tests/test_git_security.py`. See [Git trust boundary](#git-trust-boundary) |
 | Documented, reproducible test environment | Implemented (3.0, task 3) | README "Test environment" and `constraints.txt`; verified with Python 3.12 on macOS only (R-12) |
 | Cloud egress gate | Done (6.0, [ADR-030](ADR-030-cloud-egress-gate.md)); manual checks pending | `providers/egress_gate.py`, `providers/conformance.py`; non-local providers wrapped in `create_provider` |
-| Official CLI adapter: Claude Code (read-only reviewer) | Planned (6.1, [ADR-012](ARCHITECTURE_DECISIONS.md#adr-012-official-claude-code-cli-integration), [ADR-031](ADR-031-claude-code-reviewer-boundary.md)); **D-003 decided**; not implemented | ADR-023 placement (D-005 option A). Option A prompt-only reviewer. No adapter code yet |
+| Official CLI adapter: Claude Code (read-only reviewer) | Done (6.1, [ADR-032](ADR-032-claude-code-cli-adapter.md)); automated tests on macOS; manual §6.1/§8.1 pending | `coder review`; `ReviewProvider`; not a `ChatProvider`. Option A prompt-only |
 | Anthropic, OpenAI, Gemini API adapters | Planned (6.x) | Only when explicitly configured. No cloud code exists |
 | Cost-aware routing, escalation, usage reporting | Planned (7.x, [ADR-017](ARCHITECTURE_DECISIONS.md#adr-017-cost-aware-task-routing)) | |
 | Reviewer, supervisor, multi-task coordination | Planned (8.x) | |
@@ -308,7 +308,7 @@ Implemented in Phase 3.5; the full record is [ADR-021](ADR-021-append-only-audit
 - **Archive coordination:** every journal connection is opened under a shared OS lock on `audit/journal.lock`; archiving, and finishing an interrupted archive, holds it exclusive. So no process has the journal open while it is verified and moved, and writers arriving meanwhile go to the new journal. Waits are bounded (5 s, then fail closed), and the OS releases the lock of a process that dies.
 - **Commands:** `coder audit status|verify|list|export|archive|resolve`. No command or option switches auditing off, and nothing is deleted automatically.
 - **Policy (4.1, [ADR-022](ADR-022-policy-engine.md)):** `policy.allowed` (normal), `policy.decided` (critical; outcomes `deferred` for Ask and `denied`), and the critical intent `tool.protected_run` around every approved protected tool run.
-- **Reserved:** `egress.*` (6.0) events; none exist yet.
+- **Egress and review (6.0 / 6.1):** `egress.*`, `review.requested`, `review.completed` (metadata only; no packet or findings text).
 
 ## Target system architecture (planned)
 

@@ -128,6 +128,20 @@ def _hash_body(text: str) -> tuple[str, int]:
     return hashlib.sha256(data).hexdigest(), len(data)
 
 
+def packet_from_text(provider_id: str, destination: str, text: str, *,
+                     purpose: str = "independent_review",
+                     categories: tuple[str, ...] = ("review_packet",)) -> EgressPacket:
+    """Build an egress packet from one redacted text body (review packets)."""
+    for category in categories:
+        if category not in EGRESS_CATEGORIES:
+            raise ValueError(f"Unknown egress category {category!r}")
+    body = redact_secrets(text)
+    if len(body) > _PREVIEW_LIMIT:
+        body = body[:_PREVIEW_LIMIT] + "\n[... truncated for egress preview]"
+    digest, size = _hash_body(body)
+    return EgressPacket(provider_id, safe_text(destination), purpose, categories, digest, size)
+
+
 def packet_from_messages(provider_id: str, destination: str, messages: list[Message],
                          *, purpose: str = "model_chat",
                          categories: tuple[str, ...] = ("conversation",)) -> EgressPacket:

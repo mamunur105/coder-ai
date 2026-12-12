@@ -1,6 +1,6 @@
 # ADR-031: Claude Code reviewer boundary (resolves D-003)
 
-- **Status:** Accepted, 2026-12-12. Formal approval by the project owner on 2026-12-12. Not yet implemented (Phase 6.1).
+- **Status:** Accepted, 2026-12-12; implemented in Phase 6.1 ([ADR-032](ADR-032-claude-code-cli-adapter.md)).
 - **Index:** [ARCHITECTURE_DECISIONS.md](ARCHITECTURE_DECISIONS.md#index). Resolves [D-003](ARCHITECTURE_DECISIONS.md#d-003-tool-and-data-boundary-for-official-cli-agents). Related: [ADR-012](ARCHITECTURE_DECISIONS.md#adr-012-official-claude-code-cli-integration), [ADR-013](ARCHITECTURE_DECISIONS.md#adr-013-no-credential-extraction-or-unofficial-authentication), [ADR-014](ARCHITECTURE_DECISIONS.md#adr-014-no-automatic-paid-api-fallback), [ADR-015](ARCHITECTURE_DECISIONS.md#adr-015-explicit-consent-for-external-data-transfer), [ADR-023](ARCHITECTURE_DECISIONS.md#adr-023-roadmap-placement-of-the-claude-code-cli-adapter), [ADR-030](ADR-030-cloud-egress-gate.md).
 
 ## Context

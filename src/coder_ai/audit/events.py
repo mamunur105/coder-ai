@@ -138,7 +138,7 @@ class Channel(str, Enum):
 # Closed value sets for metadata keys that name a reason or scope.
 REFUSAL_REASONS = frozenset({"remote_model", "unconfirmed_locality", "git_safety"})
 DELETION_SCOPES = frozenset({"index", "sessions", "session", "all_projects"})
-OPERATIONS = frozenset({"chat", "stream", "ask", "setup_check", "status"})
+OPERATIONS = frozenset({"chat", "stream", "ask", "setup_check", "status", "diff"})
 INTERFACES = frozenset({"tui", "cli"})
 STOP_REASONS = frozenset({"cancelled", "limit", "rounds"})
 VERIFICATION_STATES = frozenset({"verified", "failed", "unreadable"})
@@ -291,6 +291,14 @@ CATALOGUE: dict[str, EventSpec] = {spec.type: spec for spec in (
           {O.SUCCEEDED, O.FAILED, O.CANCELLED},
           {"prompt_tokens": int, "completion_tokens": int, "total_tokens": int},
           {ResourceKind.MODEL}),
+    _spec("review.requested", Category.SECURITY, Importance.NORMAL, (Action.REQUEST,),
+          {O.REQUESTED},
+          {"provider": str, "content_hash": str, "bytes": int, "categories": int},
+          {ResourceKind.MODEL, ResourceKind.PLAN}),
+    _spec("review.completed", Category.SECURITY, Importance.NORMAL, (Action.RUN,),
+          {O.SUCCEEDED, O.FAILED, O.CANCELLED, O.REFUSED},
+          {"provider": str, "findings": int, "duration_ms": int, "cli_version": str},
+          {ResourceKind.MODEL, ResourceKind.PLAN}),
 )}
 del O
 
