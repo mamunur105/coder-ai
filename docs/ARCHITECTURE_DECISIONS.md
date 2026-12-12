@@ -47,6 +47,8 @@
 | [ADR-037](ADR-037-task-router.md) | Task analysis and provider/model router (Phase 7.1) | Implemented (Phase 7.1), 2026-12-12; automated tests on macOS; live multi-model routing pending |
 | [ADR-038](ADR-038-task-retry.md) | Task failure classification and bounded local retry (Phase 7.2) | Implemented (Phase 7.2), 2026-12-12; automated tests; premium escalation not implemented |
 | [ADR-039](ADR-039-ai-reviewer-role.md) | Configurable AI reviewer role (Phase 8.1) | Implemented (Phase 8.1), 2026-12-12; automated tests; live CLI verification pending |
+| [ADR-040](ADR-040-ai-supervisor.md) | Deterministic AI supervisor (Phase 8.2) | Implemented (Phase 8.2), 2026-12-12; automated tests |
+| [ADR-041](ADR-041-multi-task-coordination.md) | Sequential multi-task coordination (Phase 8.3) | Implemented (Phase 8.3), 2026-12-12; parallel deferred |
 | [D-001](#d-001-non-native-tool-calling-models) | Non-native tool-calling models | **PENDING USER APPROVAL** |
 | [D-002](#d-002-credential-storage) | Credential storage | **Decided** 2026-12-11: OS credential store first, `CODER_AI_<PROVIDER>_API_KEY` as fallback only when no key is stored. Verified on the real macOS Keychain; Windows and Linux pending |
 | [D-003](#d-003-tool-and-data-boundary-for-official-cli-agents) | Tool and data boundary for official CLI agents such as Claude Code | **Decided** 2026-12-12: read-only reviewer; Phase 6.1 Option A ([ADR-031](ADR-031-claude-code-reviewer-boundary.md)) |

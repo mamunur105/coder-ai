@@ -64,7 +64,8 @@ Legend: **Implemented** = in code with tests · **Partial** = foundation exists,
 | Permanent CLI-first strategy | Documented ([ADR-034](ADR-034-cli-first-external-agents.md), [AGENTS.md](../AGENTS.md)) | Ollama-only local runtime; external via official CLIs; no parallel API-key path for Codex/Claude/Gemini |
 | Task analysis and execution routing | Done (7.1, [ADR-037](ADR-037-task-router.md)); automated tests; live multi-model pending | `coder_ai/routing/`; `coder plan route`; validates `plan run` |
 | Cost-aware escalation and usage reporting | Planned (7.2+, [ADR-017](ARCHITECTURE_DECISIONS.md#adr-017-cost-aware-task-routing)) | Retries and premium escalation are 7.2 |
-| Reviewer, supervisor, multi-task coordination | Planned (8.x) | |
+| AI supervisor (structured) | Done (8.2, [ADR-040](ADR-040-ai-supervisor.md)); manual pending | Deterministic evaluation; gates completion |
+| Multi-task coordination | Done (8.3 sequential, [ADR-041](ADR-041-multi-task-coordination.md)); parallel deferred | `coder plan coordinate` |
 | Autonomy levels, crash recovery | Planned (9.1) | |
 | PyPI / Homebrew | Planned (10.x) | |
 

@@ -206,3 +206,19 @@ Read-only tools still record one `policy.allowed` event per call. Phase 4.3 adde
 3. `coder audit list` shows `task.review.completed` with counts only (no finding text).
 4. Findings appear on the task record (`plan export` JSON `ai_review`) but no files change automatically.
 5. With `[reviewer] provider = "gemini-cli"` (explicit), review may run with unverified warning; automatic routing must still never pick Gemini when `provider = auto`.
+
+## 13. Phase 8.2 — AI supervisor
+
+**Not run.** Automated coverage in `tests/test_supervisor.py`.
+
+1. After `plan run`, supervisor summary prints; blocking AI review findings leave the task not completed until you intervene.
+2. Verification failure never completes the task via supervisor.
+3. `coder audit list` shows `supervisor.evaluated` without recommendations text.
+
+## 14. Phase 8.3 — plan coordination
+
+**Not run.** Automated coverage in `tests/test_coordination.py`.
+
+1. `coder plan coordinate` runs T1 then T2 when T2 depends on T1; completed tasks are skipped.
+2. When T1 fails, T2 is blocked and coordination stops with a clear reason.
+3. Audit shows `coordination.started` / `coordination.completed` / `coordination.task_skipped`.
