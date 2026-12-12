@@ -152,6 +152,14 @@ Read-only tools still record one `policy.allowed` event per call. Phase 4.3 adde
 4. Invalid JSONL from Codex is refused with a non-zero exit code.
 5. **Live Codex login and network:** not verified in CI; run manually only with owner authorization.
 
+**6.3 Google Gemini CLI reviewer (automated tests on macOS; live checks not run):**
+
+1. `coder review status` lists Gemini availability; with `gemini` missing or headless auth probe failing, Gemini shows disabled.
+2. `coder review run --provider gemini-cli --packet-file /tmp/packet.txt` shows egress preview; denying sends nothing (`egress.decided` denied).
+3. Wrapper script as `gemini` proves argv uses `-p`, `--approval-mode plan`, `-e none`, `-o json`, cwd is under `/tmp`, and `GEMINI_API_KEY` is not in the child environment (see automated tests).
+4. Invalid JSON or `error`/`warnings` in Gemini output is refused with a non-zero exit code.
+5. **Live Gemini login, network, and read-only `plan` mode:** not verified in CI; run manually only with owner authorization.
+
 **6.1 Claude Code reviewer (automated tests on macOS; live checks not run):**
 
 1. `coder review status` with `claude` installed shows version and required flags; without `claude` it reports disabled.

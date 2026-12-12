@@ -6,7 +6,7 @@ from coder_ai.providers.egress_gate import EgressApprover
 from coder_ai.review.base import ReviewProvider
 
 DEFAULT_REVIEW_PROVIDER = "claude-code"
-REVIEW_PROVIDER_IDS = frozenset({"claude-code", "openai-codex"})
+REVIEW_PROVIDER_IDS = frozenset({"claude-code", "openai-codex", "gemini-cli"})
 
 
 def normalize_review_provider(name: str) -> str:
@@ -16,11 +16,13 @@ def normalize_review_provider(name: str) -> str:
         return "claude-code"
     if normalized in ("codex", "openai-codex", "openai"):
         return "openai-codex"
+    if normalized in ("gemini", "gemini-cli", "google-gemini"):
+        return "gemini-cli"
     if normalized in REVIEW_PROVIDER_IDS:
         return normalized
     raise ValueError(
         f"Unknown review provider {name.strip()!r}. "
-        f"Available: claude-code, openai-codex.",
+        f"Available: claude-code, openai-codex, gemini-cli.",
     )
 
 
@@ -34,6 +36,10 @@ def create_reviewer(
         from coder_ai.providers.claude_code.reviewer import create_claude_code_reviewer
 
         return create_claude_code_reviewer(approver)
-    from coder_ai.providers.codex_cli.reviewer import create_codex_cli_reviewer
+    if normalized == "openai-codex":
+        from coder_ai.providers.codex_cli.reviewer import create_codex_cli_reviewer
 
-    return create_codex_cli_reviewer(approver)
+        return create_codex_cli_reviewer(approver)
+    from coder_ai.providers.gemini_cli.reviewer import create_gemini_cli_reviewer
+
+    return create_gemini_cli_reviewer(approver)

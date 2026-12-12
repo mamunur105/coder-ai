@@ -25,4 +25,4 @@ Phase 6 originally listed OpenAI and Gemini as API integrations. The project now
 
 ## Verification
 
-- Documented and reflected in roadmap/architecture; implementation per-phase ADRs (e.g. [ADR-035](ADR-035-openai-codex-cli-adapter.md)).
+- Documented and reflected in roadmap/architecture; implementation per-phase ADRs (e.g. [ADR-035](ADR-035-openai-codex-cli-adapter.md), [ADR-036](ADR-036-gemini-cli-adapter.md)).

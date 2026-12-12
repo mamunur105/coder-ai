@@ -59,7 +59,7 @@ Legend: **Implemented** = in code with tests · **Partial** = foundation exists,
 | Cloud egress gate | Done (6.0, [ADR-030](ADR-030-cloud-egress-gate.md)); manual checks pending | `providers/egress_gate.py`, `providers/conformance.py`; non-local providers wrapped in `create_provider` |
 | Official CLI adapter: Claude Code (read-only reviewer) | Done (6.1, [ADR-032](ADR-032-claude-code-cli-adapter.md)); automated tests on macOS; manual §6.1/§8.1 pending | `coder review`; `ReviewProvider`; not a `ChatProvider`. Option A prompt-only |
 | Official CLI adapter: OpenAI Codex (read-only reviewer) | Done (6.2, [ADR-035](ADR-035-openai-codex-cli-adapter.md)); automated tests; live Codex pending | `coder review --provider openai-codex`; not a `ChatProvider` ([ADR-034](ADR-034-cli-first-external-agents.md)) |
-| Gemini CLI adapter | Planned (6.3) | Official Gemini CLI only; direct Gemini API not in approved roadmap |
+| Official CLI adapter: Gemini (read-only reviewer) | Done (6.3, [ADR-036](ADR-036-gemini-cli-adapter.md)); automated tests; live Gemini pending | `coder review --provider gemini-cli`; not a `ChatProvider` |
 | Permanent CLI-first strategy | Documented ([ADR-034](ADR-034-cli-first-external-agents.md), [AGENTS.md](../AGENTS.md)) | Ollama-only local runtime; external via official CLIs; no parallel API-key path for Codex/Claude/Gemini |
 | Cost-aware routing, escalation, usage reporting | Planned (7.x, [ADR-017](ARCHITECTURE_DECISIONS.md#adr-017-cost-aware-task-routing)) | |
 | Reviewer, supervisor, multi-task coordination | Planned (8.x) | |

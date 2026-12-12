@@ -179,7 +179,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     review_cmd = commands.add_parser(
         "review",
-        help="run an external read-only reviewer (Claude Code or OpenAI Codex CLI)",
+        help="run an external read-only reviewer (Claude Code, Codex, or Gemini CLI)",
         description="Send a CODER AI-built review packet to an official CLI in prompt-only mode. "
                     "Nothing runs until you approve the egress transfer. This is not a chat "
                     "provider and does not modify your project.",
@@ -200,7 +200,7 @@ def build_parser() -> argparse.ArgumentParser:
     review_run.add_argument(
         "--provider",
         default="claude-code",
-        choices=("claude-code", "openai-codex"),
+        choices=("claude-code", "openai-codex", "gemini-cli"),
         help="review provider (default: claude-code)",
     )
     review_run.add_argument("--yes", action="store_true",
@@ -814,6 +814,7 @@ def run_review(action: str | None, args: argparse.Namespace) -> int:
     from coder_ai.providers import egress_gate
     from coder_ai.providers.claude_code.probe import probe_claude_cli
     from coder_ai.providers.codex_cli.probe import probe_codex_cli
+    from coder_ai.providers.gemini_cli.probe import probe_gemini_cli
     from coder_ai.review.base import ReviewerError
     from coder_ai.review.packet import ReviewPacket
     from coder_ai.review.registry import create_reviewer
@@ -823,6 +824,7 @@ def run_review(action: str | None, args: argparse.Namespace) -> int:
     if action == "status":
         claude = probe_claude_cli()
         codex = probe_codex_cli()
+        gemini = probe_gemini_cli()
         lines = [
             f"Claude Code reviewer (claude-code): "
             f"{'available' if claude.enabled else 'disabled'}",
@@ -844,10 +846,20 @@ def run_review(action: str | None, args: argparse.Namespace) -> int:
         if codex.reason:
             lines.append(f"  Note: {codex.reason}")
         lines.append(
+            f"Google Gemini reviewer (gemini-cli): "
+            f"{'available' if gemini.enabled else 'disabled'}",
+        )
+        if gemini.version:
+            lines.append(f"  CLI version: {gemini.version}")
+        if gemini.executable:
+            lines.append(f"  Executable: {gemini.executable}")
+        if gemini.reason:
+            lines.append(f"  Note: {gemini.reason}")
+        lines.append(
             "Usage limits and terms are governed by each vendor's current plan; CODER AI does "
             "not promise unlimited CLI use.")
         _print_report("\n".join(lines))
-        return 0 if (claude.enabled or codex.enabled) else 1
+        return 0 if (claude.enabled or codex.enabled or gemini.enabled) else 1
 
     if action != "run":
         _print_report("Unknown review action. Try: coder review status | coder review run",
@@ -860,7 +872,12 @@ def run_review(action: str | None, args: argparse.Namespace) -> int:
         if args.yes:
             return True
         _print_report(view.preview)
-        label = "Claude Code" if args.provider == "claude-code" else "OpenAI Codex"
+        labels = {
+            "claude-code": "Claude Code",
+            "openai-codex": "OpenAI Codex",
+            "gemini-cli": "Google Gemini",
+        }
+        label = labels.get(args.provider, args.provider)
         return _confirm(f"Send this review packet to {label}?")
 
     egress_gate.set_egress_approver(approver)

@@ -43,6 +43,7 @@
 | [ADR-033](ADR-033-openai-provider.md) | OpenAI API provider (Phase 6.2, withdrawn) | Superseded by [ADR-034](ADR-034-cli-first-external-agents.md), 2026-12-12 |
 | [ADR-034](ADR-034-cli-first-external-agents.md) | CLI-first external agent integration | Accepted and documented, 2026-12-12; permanent instructions in [AGENTS.md](../AGENTS.md) |
 | [ADR-035](ADR-035-openai-codex-cli-adapter.md) | OpenAI Codex CLI adapter (Phase 6.2) | Implemented (Phase 6.2), 2026-12-12; automated tests on macOS; live Codex login/network pending |
+| [ADR-036](ADR-036-gemini-cli-adapter.md) | Google Gemini CLI adapter (Phase 6.3) | Implemented (Phase 6.3), 2026-12-12; automated tests on macOS; live Gemini login/network pending |
 | [D-001](#d-001-non-native-tool-calling-models) | Non-native tool-calling models | **PENDING USER APPROVAL** |
 | [D-002](#d-002-credential-storage) | Credential storage | **Decided** 2026-12-11: OS credential store first, `CODER_AI_<PROVIDER>_API_KEY` as fallback only when no key is stored. Verified on the real macOS Keychain; Windows and Linux pending |
 | [D-003](#d-003-tool-and-data-boundary-for-official-cli-agents) | Tool and data boundary for official CLI agents such as Claude Code | **Decided** 2026-12-12: read-only reviewer; Phase 6.1 Option A ([ADR-031](ADR-031-claude-code-reviewer-boundary.md)) |
