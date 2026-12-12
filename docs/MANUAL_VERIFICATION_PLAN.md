@@ -97,6 +97,15 @@ Read-only tools still record one `policy.allowed` event per call. Phase 4.3 adde
 4. Ask it to write `.env` or a path that contains `..`. The write is refused and nothing outside the project changes.
 5. Start a write and kill the process after the approval, during the tool. A new `coder` refuses the next write until `coder audit resolve`. Inspect the file yourself before resolving; the journal cannot tell you whether the replace finished.
 
+## 6. Phase 4.5 — safe command execution
+
+**Not run.** Use a disposable project. Windows and Linux are not verified.
+
+1. In the TUI, ask the model to run tests with `run_project_command`. The approval dialog shows the exact argv and timeout; Reject is the default. Nothing runs until you approve. `coder audit list` shows `policy.decided`, `approval.decided`, and `tool.protected_run` without full command output.
+2. Approve `python_version` (or equivalent allowlisted id). Output is bounded; stderr and stdout are capped in the tool result shown to the model.
+3. From an automated test or a one-off script, run a command that sleeps past the timeout; confirm the process group is gone (`ps`) and audit records `timed_out`.
+4. Confirm there is no way to pass a shell string (only command ids and validated arguments).
+
 **6.0 Cloud egress gate (outline):**
 
 1. No outbound request to a non-local destination without a consent prompt (watch with a local proxy or `lsof -i`).

@@ -400,7 +400,7 @@ When you start `coder` inside a project folder, the model can use a small set of
 | `write_file` | Replaces an existing text file. Asks you first and requires typing `approve`. Shows a diff |
 | `edit_file` | Replaces one exact piece of text in an existing file. Asks you first and requires typing `approve`. Shows a diff |
 
-`create_file`, `write_file` and `edit_file` go through the policy engine. Each approval covers that one call only. They cannot follow a symlink, leave the project folder, write a secret-looking path, create a folder, or delete a file. No tool can run a command of the model's choosing or use the network. (`get_git_status` runs only the fixed, read-only `git status` described in [Git safety](#git-safety).) There is no rollback yet: a write that succeeds stays until you change the file yourself.
+`create_file`, `write_file`, `edit_file` and `run_project_command` go through the policy engine. Each approval covers that one call only. They cannot follow a symlink, leave the project folder, write a secret-looking path, create a folder, or delete a file. No tool can run a command of the model's choosing or use the network. (`get_git_status` runs only the fixed, read-only `git status` described in [Git safety](#git-safety).) There is no rollback yet: a write that succeeds stays until you change the file yourself.
 
 ### How a tool call is handled
 

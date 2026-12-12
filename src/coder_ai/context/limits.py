@@ -47,6 +47,24 @@ def message_tokens(messages: list[dict[str, Any]]) -> int:
                for message in messages)
 
 
+def tool_turn_reserved_tokens(
+    window_tokens: int,
+    system_and_tool_definitions: str,
+    response_tokens: int = DEFAULT_RESPONSE_TOKENS,
+    tool_result_fraction: float = 0.25,
+) -> int:
+    """Return how much of the window to hold back for a tool turn.
+
+    Reserves the tool system prompt and serialized tool definitions, plus a fraction of what
+    is still free after the model's reply allowance. The fraction applies to the remainder,
+    not the full window, so growing the tool list does not double-count against context.
+    """
+    response = min(response_tokens, window_tokens // 4)
+    fixed = estimate_tokens(system_and_tool_definitions)
+    remaining = max(0, window_tokens - response - fixed)
+    return fixed + int(remaining * tool_result_fraction)
+
+
 @dataclass(frozen=True)
 class ContextSettings:
     """The optional [context] section of config.toml."""

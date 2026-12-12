@@ -23,6 +23,10 @@ class ToolError(Exception):
     """Raised by a tool for an expected, explainable failure."""
 
 
+class ToolTimeout(ToolError):
+    """Raised when a tool stops its work because a time limit was reached."""
+
+
 @dataclass(frozen=True)
 class ParamSpec:
     """One tool parameter; only simple JSON types are allowed."""

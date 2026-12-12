@@ -25,6 +25,7 @@ from coder_ai.context.limits import (
     ContextSettings,
     ContextWindow,
     estimate_tokens,
+    tool_turn_reserved_tokens,
     model_max_context,
     read_context_settings,
     resolve_window,
@@ -865,6 +866,17 @@ class BuilderTests(unittest.TestCase):
         """Estimate at least one token per three characters."""
         self.assertEqual(estimate_tokens(""), 0)
         self.assertEqual(estimate_tokens("abcd"), 2)
+
+    def test_tool_turn_reserve_uses_remaining_window(self) -> None:
+        """Tool-result headroom is taken from what is left after defs, not the full window."""
+        tiny = estimate_tokens("x" * 300)
+        remainder = max(0, 4096 - 1024 - tiny)
+        self.assertEqual(
+            tool_turn_reserved_tokens(4096, "x" * 300, 1024, 0.25),
+            tiny + int(remainder * 0.25))
+        with_command = tool_turn_reserved_tokens(4096, "x" * 6000, 1024, 0.25)
+        without = tool_turn_reserved_tokens(4096, "x" * 5800, 1024, 0.25)
+        self.assertLess(with_command - without, 300)  # ~200 chars is not +25% of 4096
 
 
 class ManagerPromptTests(ProjectTestCase):

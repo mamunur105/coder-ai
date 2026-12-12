@@ -19,14 +19,16 @@ module therefore:
 
 import os
 import re
-import selectors
-import signal
 import subprocess
 import tempfile
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from coder_ai.tools.bounded_process import (
+    KILL_WAIT_SECONDS,
+    BoundedOutput,
+    run_bounded as _run_bounded,
+)
 from coder_ai.tools.schema import ToolError
 
 GIT_TIMEOUT_SECONDS = 10.0
@@ -34,7 +36,6 @@ MAX_STDOUT_BYTES = 4 * 1024 * 1024
 MAX_STDERR_BYTES = 64 * 1024
 MAX_CONFIG_BYTES = 1024 * 1024
 MAX_GITDIR_FILE_BYTES = 4096
-KILL_WAIT_SECONDS = 2.0
 READ_CHUNK_BYTES = 65536
 
 # Configuration sections that can make Git run programs (filter drivers) or load other
@@ -77,14 +78,7 @@ class GitRepository:
     common_dir: Path
 
 
-@dataclass(frozen=True)
-class GitOutput:
-    """What a bounded Git process produced."""
-
-    returncode: int | None
-    stdout: bytes
-    stderr: bytes
-    truncated: bool
+GitOutput = BoundedOutput  # Historical name used by tests and callers.
 
 
 @dataclass(frozen=True)
@@ -362,83 +356,18 @@ def git_command(git: str, *arguments: str) -> list[str]:
 # Bounded process -------------------------------------------------------------
 
 
-def _stop_process_group(process: subprocess.Popen) -> None:
-    """Kill the process and its whole group, then collect its exit status.
-
-    The leader is never reaped before this point, so its process group ID cannot have
-    been reused by an unrelated process.
-    """
-    if os.name == "posix":
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-    else:
-        try:
-            process.kill()
-        except OSError:
-            pass
-    try:
-        process.wait(timeout=KILL_WAIT_SECONDS)
-    except subprocess.TimeoutExpired:
-        pass
-
-
 def run_bounded(argv: list[str], cwd: Path, env: dict[str, str], timeout: float,
                 max_stdout: int = MAX_STDOUT_BYTES,
                 max_stderr: int = MAX_STDERR_BYTES) -> GitOutput:
-    """Run argv without a shell and return its output, within a deadline and size limits.
-
-    Reading stops when both pipes close, when the deadline passes (for example because a
-    detached child keeps a pipe open) or when stdout exceeds max_stdout. The whole process
-    group is killed in every case.
-    """
-    options: dict = {"cwd": str(cwd), "env": env, "stdin": subprocess.DEVNULL,
-                     "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "shell": False,
-                     "close_fds": True}
-    if os.name == "posix":
-        options["start_new_session"] = True
-    else:
-        options["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    """Run argv without a shell; raise GitError when the program cannot start or times out."""
     try:
-        process = subprocess.Popen(argv, **options)
+        output = _run_bounded(argv, cwd, env, timeout, max_stdout=max_stdout,
+                              max_stderr=max_stderr)
     except OSError as error:
         raise GitError(f"Could not run git: {error.strerror or error}") from error
-
-    out_fd, err_fd = process.stdout.fileno(), process.stderr.fileno()
-    buffers = {out_fd: bytearray(), err_fd: bytearray()}
-    limits = {out_fd: max_stdout, err_fd: max_stderr}
-    deadline = time.monotonic() + timeout
-    timed_out = truncated = False
-    selector = selectors.DefaultSelector()
-    try:
-        for stream in (process.stdout, process.stderr):
-            selector.register(stream, selectors.EVENT_READ)
-        while selector.get_map():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                timed_out = True
-                break
-            for key, _ in selector.select(min(remaining, 0.25)):
-                chunk = os.read(key.fd, READ_CHUNK_BYTES)
-                if not chunk:
-                    selector.unregister(key.fileobj)
-                    continue
-                buffer = buffers[key.fd]
-                room = limits[key.fd] - len(buffer)
-                buffer += chunk[:max(room, 0)]
-                if len(chunk) > room and key.fd == out_fd:
-                    truncated = True
-            if truncated:
-                break
-    finally:
-        selector.close()
-        _stop_process_group(process)
-        process.stdout.close()
-        process.stderr.close()
-    if timed_out:
+    if output.timed_out:
         raise GitError(f"git did not finish within {timeout:g}s and was stopped.")
-    return GitOutput(process.returncode, bytes(buffers[out_fd]), bytes(buffers[err_fd]), truncated)
+    return output
 
 
 # Operations ------------------------------------------------------------------

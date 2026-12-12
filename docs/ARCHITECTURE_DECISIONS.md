@@ -33,6 +33,7 @@
 | [ADR-023](#adr-023-roadmap-placement-of-the-claude-code-cli-adapter) | Roadmap placement of the Claude Code CLI adapter (resolves D-005, option A) | Accepted, 2026-12-12 |
 | [ADR-024](#adr-024-untrusted-content-is-data-kept-apart-from-instructions) | Untrusted content is data, kept apart from instructions | Implemented (Phase 4.2), 2026-12-12; automated tests on macOS |
 | [ADR-025](ADR-025-safe-file-writes.md) | Safe file writes inside the project workspace (separate file) | Implemented (Phase 4.3), 2026-12-12; automated tests on macOS; manual checks and Windows/Linux pending |
+| [ADR-026](ADR-026-safe-command-execution.md) | Safe allowlisted command execution (separate file) | Implemented (Phase 4.5), 2026-12-12; automated tests on macOS; manual checks and Windows/Linux pending |
 | [D-001](#d-001-non-native-tool-calling-models) | Non-native tool-calling models | **PENDING USER APPROVAL** |
 | [D-002](#d-002-credential-storage) | Credential storage | **Decided** 2026-12-11: OS credential store first, `CODER_AI_<PROVIDER>_API_KEY` as fallback only when no key is stored. Verified on the real macOS Keychain; Windows and Linux pending |
 | [D-003](#d-003-tool-and-data-boundary-for-official-cli-agents) | Tool and data boundary for official CLI agents such as Claude Code | **PROPOSED RESOLUTION** (read-only reviewer); pending final approval |

@@ -29,7 +29,7 @@ from coder_ai.agent.report import (
 )
 from coder_ai.agent.validator import validate_plan
 from coder_ai.config.settings import Settings
-from coder_ai.context.limits import ContextOverflow, estimate_tokens
+from coder_ai.context.limits import ContextOverflow, estimate_tokens, tool_turn_reserved_tokens
 from coder_ai.context.manager import ContextManager
 from coder_ai.context.report import format_changes, format_project, format_session
 from coder_ai import audit
@@ -1001,11 +1001,14 @@ class CoderApp(App):
         context_text, history = "", None
         if self.context is not None:
             definitions = json.dumps(self.provider.tool_definitions(self.tools.registry.specs()))
+            window = self.context.window(self.provider, self.provider.model)
+            reserved = tool_turn_reserved_tokens(
+                window.tokens, TOOL_SYSTEM_PROMPT + definitions,
+                self.context.settings.response_tokens, TOOL_RESULT_RESERVE)
             try:
                 built = self.context.prepare(
                     prompt, self.provider, self.provider.model, base_system="",
-                    reserved_tokens=estimate_tokens(TOOL_SYSTEM_PROMPT + definitions),
-                    reserved_fraction=TOOL_RESULT_RESERVE)
+                    reserved_tokens=reserved)
             except ContextOverflow as error:
                 self.call_from_thread(self._turn_finished, TurnOutcome(error=str(error)))
                 self.call_from_thread(self._note, str(error), "bold red")

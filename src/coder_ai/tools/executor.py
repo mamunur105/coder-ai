@@ -33,7 +33,7 @@ from coder_ai.tools.results import (
     STATUS_TIMEOUT,
     ToolResult,
 )
-from coder_ai.tools.schema import ArgumentError, ToolCall, ToolError, ToolSpec
+from coder_ai.tools.schema import ArgumentError, ToolCall, ToolError, ToolSpec, ToolTimeout
 
 
 @dataclass(frozen=True)
@@ -361,7 +361,7 @@ class ToolExecutor:
             content = self._after_timeout(spec, future, lock, abort, started)
             if isinstance(content, ToolResult):
                 return content
-        except WriteAborted as error:
+        except (WriteAborted, ToolTimeout) as error:
             return ToolResult(spec.name, STATUS_TIMEOUT, error=str(error),
                               duration_seconds=round(time.perf_counter() - started, 3))
         except ToolError as error:
@@ -395,7 +395,7 @@ class ToolExecutor:
             return ToolResult(spec.name, STATUS_TIMEOUT,
                               error=f"Timed out after {spec.timeout_seconds:g}s.",
                               duration_seconds=round(time.perf_counter() - started, 3))
-        except WriteAborted as error:
+        except (WriteAborted, ToolTimeout) as error:
             return ToolResult(spec.name, STATUS_TIMEOUT, error=str(error),
                               duration_seconds=round(time.perf_counter() - started, 3))
         except ToolError as error:
