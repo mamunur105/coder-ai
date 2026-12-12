@@ -22,6 +22,9 @@ def assert_claude_reviewer_enabled(reviewer: object) -> None:
 
 def assert_egress_protected(provider: ChatProvider) -> None:
     """Require non-local providers to be wrapped in EgressGatedProvider."""
+    from coder_ai.providers.audited import unwrap as unwrap_audited
+
+    provider = unwrap_audited(provider)
     if provider.info.local:
         return
     if not gate_operational():

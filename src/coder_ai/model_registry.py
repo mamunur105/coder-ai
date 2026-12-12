@@ -224,7 +224,8 @@ class ModelRegistry:
     def eligible(self, model: str) -> ModelDescriptor:
         """Return the model if it may be selected; raise ModelRefused with the reason if not.
 
-        Only a model the provider lists, and does not report as remote, is eligible.
+        For local providers, only models that are not reported as remote are eligible.
+        Cloud API providers rely on the egress gate instead of this remote-model guard.
         """
         descriptor = self.lookup(model)
         name = self.provider.info.name
@@ -234,6 +235,8 @@ class ModelRegistry:
         if descriptor.availability is Availability.UNKNOWN:
             raise ModelRefused(f"{model.strip()} cannot be selected: its availability is "
                                f"unknown. {descriptor.detail}")
+        if not self.provider.info.local:
+            return descriptor
         if descriptor.remote:
             message = remote_refusal(descriptor.ref.model_id, name)
             record_refusal(self.provider, descriptor.ref.model_id, "remote_model", message)
@@ -243,14 +246,16 @@ class ModelRegistry:
     def check_local(self, model: str) -> None:
         """Refuse a remote model before anything is sent to it.
 
-        Raises ModelRefused if the provider reports the model as remote, and
+        Raises ModelRefused if a *local* provider reports the model as remote, and
         ProviderUnavailable if the provider lists models but could not be asked, so a model
-        is never used without knowing it is local. A provider that cannot list models gives
-        no model-level locality; it is not refused here.
+        is never used without knowing it is local. Cloud API providers skip the remote-model
+        guard; Phase 6.0 egress consent applies before data leaves this machine.
 
         Only a cached "available" entry is trusted. Any other cached answer is asked again
         once, since the model may have been added meanwhile, possibly as a remote one.
         """
+        if not self.provider.info.local:
+            return
         if not self.provider.capabilities.model_listing:
             return
         cached = self._models is not None

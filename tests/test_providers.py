@@ -396,9 +396,9 @@ class ProviderSelectionTests(NoNetworkTestCase):
 
     def test_invalid_provider_configuration(self) -> None:
         """Unknown or malformed provider values give clear errors."""
-        self.config.write_text('provider = "openai"\n')
-        with self.assertRaisesRegex(ConfigError, r"Unknown provider 'openai'\. Available providers: "
-                                                 r"ollama\..*config\.toml"):
+        self.config.write_text('provider = "anthropic"\n')
+        with self.assertRaisesRegex(ConfigError, r"Unknown provider 'anthropic'\. Available providers: "
+                                                 r"ollama, openai\..*config\.toml"):
             resolve_settings(self.config, {})
         self.config.write_text('provider = 5\n')
         with self.assertRaisesRegex(ConfigError, "provider must be a non-empty string"):

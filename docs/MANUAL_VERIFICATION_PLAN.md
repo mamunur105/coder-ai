@@ -144,6 +144,13 @@ Read-only tools still record one `policy.allowed` event per call. Phase 4.3 adde
 5. With audit journal unavailable, confirm transfer is refused.
 6. `tests/test_provider_conformance.py` must stay green in CI.
 
+**6.2 OpenAI provider (not run live):**
+
+1. `coder provider key set openai` (or `CODER_AI_OPENAI_API_KEY`) then `coder provider use openai` and `coder models use gpt-4o-mini --yes`.
+2. Deny egress consent on first chat; confirm no request leaves the machine and audit shows `egress.decided` denied.
+3. Approve once; confirm one completion only and audit shows `egress.*` plus `model.invocation.*` without prompts in the journal.
+4. `coder provider use ollama` returns to local default without automatic switching.
+
 **6.1 Claude Code reviewer (automated tests on macOS; live checks not run):**
 
 1. `coder review status` with `claude` installed shows version and required flags; without `claude` it reports disabled.

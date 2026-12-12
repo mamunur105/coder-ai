@@ -50,7 +50,7 @@ These version-controlled documents are the source of truth for the project. Read
 - Approved file writes: `create_file`, `write_file` and `edit_file` change text inside the project only after you approve that one call (`write_file` and `edit_file` also require typing `approve`). They do not follow symlinks or leave the project. `rollback_changeset` can undo an AI write (not Git); it refuses if you edited the file since
 - Configurable Ollama host and model, stored outside the repository
 - Audit journal: a local, append-only record of model requests, tool calls, approvals and protected changes, without prompts, code or credentials (`coder audit`; see [Audit journal](#audit-journal))
-- Provider selection (`coder provider`, `/provider`); Ollama is the default and currently the only provider. Provider API keys can be kept only in the operating system's credential store, never in the config file (`coder provider key`)
+- Provider selection (`coder provider`, `/provider`); Ollama is the default. OpenAI is available when you explicitly select it and store an API key. Provider API keys can be kept only in the operating system's credential store, never in the config file (`coder provider key`). Cloud providers require per-request egress consent (Phase 6.0)
 
 ### Planned
 

@@ -15,8 +15,8 @@ if TYPE_CHECKING:
 DEFAULT_PROVIDER = "ollama"
 # Provider ids are lower-case letters and digits, so each maps to one distinct key variable.
 PROVIDER_ID_PATTERN = re.compile(r"[a-z][a-z0-9]*")
-# Providers that are implemented. Cloud providers are planned (roadmap phase 6) and are not here.
-PROVIDER_NAMES = ("ollama",)
+# Providers that are implemented.
+PROVIDER_NAMES = ("ollama", "openai")
 
 
 class UnknownProviderError(ValueError):
@@ -40,6 +40,16 @@ class ProviderSpec:
             raise ValueError(f"Provider id {self.id!r} must be lower-case letters and digits.")
 
 
+def _create_openai(settings: Any, api_key: Secret | None) -> ChatProvider:
+    """Return the OpenAI adapter; an API key is required (D-002)."""
+    from coder_ai.providers.openai import DEFAULT_MODEL, OpenAIProvider
+
+    if api_key is None:
+        raise MissingCredential("OpenAI needs an API key and none is stored.")
+    model = getattr(settings, "model", "") or DEFAULT_MODEL
+    return OpenAIProvider(api_key, model=model)
+
+
 def _create_ollama(settings: Any, api_key: Secret | None) -> ChatProvider:
     """Return the Ollama adapter for the settings; Ollama uses no API key."""
     # Looked up at call time so the client class can be replaced in tests.
@@ -54,6 +64,9 @@ _PROVIDERS: dict[str, ProviderSpec] = {
     "ollama": ProviderSpec("ollama", "Ollama", local=True, requires_api_key=False,
                            description="local models through Ollama (default)",
                            factory=_create_ollama),
+    "openai": ProviderSpec("openai", "OpenAI", local=False, requires_api_key=True,
+                           description="OpenAI API (cloud; egress consent required)",
+                           factory=_create_openai),
 }
 
 

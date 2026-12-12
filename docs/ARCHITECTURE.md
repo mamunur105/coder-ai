@@ -58,7 +58,8 @@ Legend: **Implemented** = in code with tests · **Partial** = foundation exists,
 | Documented, reproducible test environment | Implemented (3.0, task 3) | README "Test environment" and `constraints.txt`; verified with Python 3.12 on macOS only (R-12) |
 | Cloud egress gate | Done (6.0, [ADR-030](ADR-030-cloud-egress-gate.md)); manual checks pending | `providers/egress_gate.py`, `providers/conformance.py`; non-local providers wrapped in `create_provider` |
 | Official CLI adapter: Claude Code (read-only reviewer) | Done (6.1, [ADR-032](ADR-032-claude-code-cli-adapter.md)); automated tests on macOS; manual §6.1/§8.1 pending | `coder review`; `ReviewProvider`; not a `ChatProvider`. Option A prompt-only |
-| Anthropic, OpenAI, Gemini API adapters | Planned (6.x) | Only when explicitly configured. No cloud code exists |
+| OpenAI API adapter | Done (6.2, [ADR-033](ADR-033-openai-provider.md)); automated tests; manual/live API pending | `openai` in `coder provider`; egress + audit; default provider remains Ollama |
+| Anthropic, Gemini API adapters | Planned (6.x) | Only when explicitly configured |
 | Cost-aware routing, escalation, usage reporting | Planned (7.x, [ADR-017](ARCHITECTURE_DECISIONS.md#adr-017-cost-aware-task-routing)) | |
 | Reviewer, supervisor, multi-task coordination | Planned (8.x) | |
 | Autonomy levels, crash recovery | Planned (9.1) | |
