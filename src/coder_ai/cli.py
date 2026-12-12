@@ -154,6 +154,12 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--no-verify", action="store_true",
                      help="do not run deterministic verification after a successful run")
     verify = plan_actions.add_parser("verify", help="re-run deterministic verification for a task")
+    route = plan_actions.add_parser(
+        "route",
+        help="analyze routing for a task (execution and review suggestions)",
+    )
+    route.add_argument("task_id", metavar="TASK_ID", help="task id, e.g. T1")
+    route.add_argument("--json", action="store_true", help="print machine-readable JSON")
     verify.add_argument("task_id", help="task id, for example T1")
     task = plan_actions.add_parser("task", help="change a task's status yourself")
     task.add_argument("action", choices=("start", "done", "fail", "block", "unblock", "pause",
@@ -1079,6 +1085,64 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
             plan = plans.retry(provider, provider.model)
             show(plan, format_plan_changes(None, plans.notes))
             return 1 if plan.planning_error else 0
+        elif action == "route":
+            from coder_ai.model_registry import ModelRegistry
+            from coder_ai.routing.audit import record_routing_decision
+            from coder_ai.routing.router import TaskRouter
+            from coder_ai.tools.capability import CapabilityGate
+
+            task = plans.plan.task(args.task_id)
+            if task is None:
+                raise PlanError(f"No task {args.task_id!r} in the active plan.")
+            provider = client()
+            digest = None
+            try:
+                digest = provider.model_build(provider.model)
+            except Exception:
+                pass
+            gate = CapabilityGate()
+            capability = gate.verify(provider, provider.model, digest)
+            router = TaskRouter(ModelRegistry(provider, gate), capability)
+            execution = router.route_execution(task, provider, provider.model, capability)
+            review = router.route_review(task)
+            record_routing_decision(
+                execution if execution.analysis.role == "executor" else review,
+                plan_id=plans.plan.id,
+                project_id=manager.project_id,
+            )
+            if as_json:
+                payload = {
+                    "analysis": {
+                        "task_id": execution.analysis.task_id,
+                        "category": execution.analysis.category,
+                        "complexity": execution.analysis.complexity,
+                        "role": execution.analysis.role,
+                        "capabilities": list(execution.analysis.required_capabilities),
+                    },
+                    "execution": {
+                        "outcome": execution.outcome,
+                        "reason": execution.reason,
+                        "provider": execution.provider_id,
+                        "model": execution.model_id,
+                        "summary": execution.summary(),
+                    },
+                    "review_suggestion": {
+                        "outcome": review.outcome,
+                        "reason": review.reason,
+                        "reviewer": review.reviewer_id,
+                        "summary": review.summary(),
+                    },
+                }
+                print(json.dumps(payload, indent=2))
+            else:
+                lines = [
+                    f"Task {task.id} — category {execution.analysis.category}, "
+                    f"complexity {execution.analysis.complexity}, role {execution.analysis.role}.",
+                    f"Execution routing: {execution.summary()}",
+                    f"Review routing: {review.summary()}",
+                ]
+                _print_report("\n".join(lines))
+            return 0 if execution.outcome == "selected" or execution.analysis.role == "reviewer" else 1
         elif action == "run":
             from coder_ai.tools.builtin import builtin_registry
             from coder_ai.tools.capability import CapabilityGate

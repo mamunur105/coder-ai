@@ -176,3 +176,14 @@ Read-only tools still record one `policy.allowed` event per call. Phase 4.3 adde
 5. Invalid reviewer output → rejected, never shown as passed.
 6. Findings become proposals; CODER AI's own checks decide.
 7. Audit shows `review.*` events with hashes and counts only.
+
+## 10. Phase 7.1 — task analysis and router
+
+**Not run.** Automated coverage is in `tests/test_routing.py`. Windows and Linux are not verified.
+
+1. `coder plan route TASK_ID` (approved plan) prints category, complexity, role, capabilities, execution decision, and review suggestion; `--json` matches the same fields. No task body appears in output.
+2. `coder audit list` after `plan run` or `plan route` includes `routing.decided` with task id, category, complexity, role, outcome, reason code, and provider/model or reviewer id only.
+3. A task whose text is clearly “code review” / read-only review is classified `reviewer`; `plan run` refuses with `not_execution_task` (routing before tools).
+4. With only Gemini CLI installed among reviewers, automatic review routing reports `gemini_not_auto_routed` or `no_reviewer_eligible`, not silent selection of Gemini.
+5. `coder review run --provider gemini-cli` (explicit) still works when probe-enabled; routing reason is `reviewer_explicit_unverified`.
+6. Changing the active Ollama model to one that failed `coder models` eligibility does not switch models automatically; `plan run` refuses with an explicit registry message.

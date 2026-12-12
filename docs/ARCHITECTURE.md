@@ -61,7 +61,8 @@ Legend: **Implemented** = in code with tests · **Partial** = foundation exists,
 | Official CLI adapter: OpenAI Codex (read-only reviewer) | Done (6.2, [ADR-035](ADR-035-openai-codex-cli-adapter.md)); automated tests; live Codex pending | `coder review --provider openai-codex`; not a `ChatProvider` ([ADR-034](ADR-034-cli-first-external-agents.md)) |
 | Official CLI adapter: Gemini (read-only reviewer) | Done (6.3, [ADR-036](ADR-036-gemini-cli-adapter.md)); automated tests; live Gemini pending | `coder review --provider gemini-cli`; not a `ChatProvider` |
 | Permanent CLI-first strategy | Documented ([ADR-034](ADR-034-cli-first-external-agents.md), [AGENTS.md](../AGENTS.md)) | Ollama-only local runtime; external via official CLIs; no parallel API-key path for Codex/Claude/Gemini |
-| Cost-aware routing, escalation, usage reporting | Planned (7.x, [ADR-017](ARCHITECTURE_DECISIONS.md#adr-017-cost-aware-task-routing)) | |
+| Task analysis and execution routing | Done (7.1, [ADR-037](ADR-037-task-router.md)); automated tests; live multi-model pending | `coder_ai/routing/`; `coder plan route`; validates `plan run` |
+| Cost-aware escalation and usage reporting | Planned (7.2+, [ADR-017](ARCHITECTURE_DECISIONS.md#adr-017-cost-aware-task-routing)) | Retries and premium escalation are 7.2 |
 | Reviewer, supervisor, multi-task coordination | Planned (8.x) | |
 | Autonomy levels, crash recovery | Planned (9.1) | |
 | PyPI / Homebrew | Planned (10.x) | |
@@ -359,9 +360,11 @@ Each adapter owns authentication (or, for CLI adapters, delegates it entirely to
 | 7. Independent verification | Objective evidence plus independent review where policy requires | Reviewer/supervisor roles | Planned (8.x) |
 | 8. Final report | Request, work, model/provider, files, commands, tests, verification, findings, remaining issues, measured premium usage | Reporting | Planned (5.3, 8.x, 9.1) |
 
-## Cost-aware routing (planned)
+## Cost-aware routing
 
-Defined by [ADR-017](ARCHITECTURE_DECISIONS.md#adr-017-cost-aware-task-routing).
+Phase **7.1** (implemented, [ADR-037](ADR-037-task-router.md)): deterministic task analysis and validation of the **explicit** local executor model before `plan run`; separate review routing; audit `routing.decided`. No automatic provider or model switching.
+
+Phase **7.2+** (planned): full cost-aware ranking, retries, and Controlled Escalation per [ADR-017](ARCHITECTURE_DECISIONS.md#adr-017-cost-aware-task-routing).
 
 1. **Filter:** keep only providers and models whose verified capabilities fit the task (tool calling, structured output, context size) and that the user permits (Local Only by default).
 2. **Prefer local:** rank local models by verified capability, task complexity, reliability, latency and hardware fit.

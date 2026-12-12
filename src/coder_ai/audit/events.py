@@ -155,6 +155,27 @@ POLICY_REASONS = frozenset({"read_only", "write_requires_approval", "command_req
                             "destructive_requires_confirmation", "no_approver",
                             "egress_gate_unavailable", "external_requires_approval",
                             "unknown_permission", "policy_error"})
+TASK_COMPLEXITIES = frozenset({"small", "medium", "large", "unknown"})
+ROUTING_OUTCOMES_META = frozenset({"selected", "refused", "no_match"})
+ROUTING_ROLES = frozenset({"executor", "reviewer"})
+ROUTING_CATEGORIES = frozenset({"implementation", "verification", "review", "research", "general"})
+ROUTING_REASONS = frozenset({
+    "local_executor_selected",
+    "explicit_selection_valid",
+    "tool_calling_required",
+    "tool_calling_missing",
+    "not_execution_task",
+    "model_ineligible",
+    "model_remote_refused",
+    "provider_not_local",
+    "reviewer_selected",
+    "reviewer_explicit",
+    "reviewer_explicit_unverified",
+    "no_reviewer_eligible",
+    "gemini_not_auto_routed",
+    "reviewer_separate_from_executor",
+    "no_local_provider",
+})
 
 
 @dataclass(frozen=True)
@@ -299,6 +320,13 @@ CATALOGUE: dict[str, EventSpec] = {spec.type: spec for spec in (
           {O.SUCCEEDED, O.FAILED, O.CANCELLED, O.REFUSED},
           {"provider": str, "findings": int, "duration_ms": int, "cli_version": str},
           {ResourceKind.MODEL, ResourceKind.PLAN}),
+    _spec("routing.decided", Category.MODEL, Importance.NORMAL, (Action.DECIDE,),
+          {O.SUCCEEDED, O.REFUSED, O.FAILED},
+          {"task": str, "role": ROUTING_ROLES, "category": ROUTING_CATEGORIES,
+           "complexity": TASK_COMPLEXITIES, "outcome": ROUTING_OUTCOMES_META,
+           "reason": ROUTING_REASONS, "capabilities": int,
+           "provider": str, "model": str, "reviewer": str},
+          {ResourceKind.PLAN}),
 )}
 del O
 

@@ -426,7 +426,7 @@ class PlanOrchestrator:
         from dataclasses import replace as dc_replace
 
         from coder_ai.agent.runner import run_task as execute_task
-        from coder_ai.agent.schema import EXEC_SUCCEEDED
+        from coder_ai.agent.schema import EXEC_SUCCEEDED, PLAN_APPROVED
         from coder_ai.agent.verification import verify_task
 
         if recover:
@@ -441,8 +441,27 @@ class PlanOrchestrator:
                     plan = dc_replace(self._active(), tasks=tuple(
                         cleared if item.id == task.id else item for item in self._active().tasks))
                     self._save(plan)
+        plan = self._active()
+        task = plan.task(task_id)
+        if task is None:
+            raise PlanError(f"No task {task_id.upper()} in this plan")
+        if plan.status == PLAN_APPROVED:
+            from coder_ai.model_registry import ModelRegistry
+            from coder_ai.routing.audit import record_routing_decision
+            from coder_ai.routing.router import TaskRouter
+
+            router = TaskRouter(ModelRegistry(provider), capability)
+            decision = router.route_execution(task, provider, model, capability)
+            record_routing_decision(
+                decision,
+                plan_id=plan.id,
+                project_id=self.context.project_id,
+            )
+            if decision.outcome != "selected":
+                raise PlanError(decision.summary())
+
         result = execute_task(
-            self._active(), task_id, self.context, provider, model, registry, approver,
+            plan, task_id, self.context, provider, model, registry, approver,
             capability, recover=recover, cancel=cancel)
         plan = result.plan
         verification = None
