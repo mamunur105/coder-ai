@@ -67,7 +67,7 @@ So far the TUI was checked only through Textual's headless driver. Run these in 
 
 ## 4. Phases 4.1, 6.0 and 8.1
 
-Phases 4.1 ([ADR-022](ADR-022-policy-engine.md), `tests/test_policy.py`) and 4.2 ([ADR-024](ARCHITECTURE_DECISIONS.md#adr-024-untrusted-content-is-data-kept-apart-from-instructions), `tests/test_prompt_injection.py`) are **implemented and covered by automated tests on macOS**; the manual checks below, and Windows/Linux runs, have **not** been done. Phases 6.0 and 8.1 are **not implemented**; their outlines come from the roadmap's "done when" criteria and the approved ADRs and cannot be run today ([DECISION_BRIEF_4.1_6.0_8.1.md](DECISION_BRIEF_4.1_6.0_8.1.md)).
+Phases 4.1–4.2 and **6.0** ([ADR-030](ADR-030-cloud-egress-gate.md), `tests/test_egress_gate.py`) are **implemented and covered by automated tests on macOS**; the manual checks below, and Windows/Linux runs, have **not** been done. Phase 8.1 is **not implemented** ([DECISION_BRIEF_4.1_6.0_8.1.md](DECISION_BRIEF_4.1_6.0_8.1.md)).
 
 **4.1 Policy engine (runnable; use a disposable home folder so the real journal is untouched):**
 
@@ -135,14 +135,14 @@ Read-only tools still record one `policy.allowed` event per call. Phase 4.3 adde
 4. `coder plan verify T1` after fixing tests completes the task when checks pass; audit shows `task.verified` without command output.
 5. `coder plan run T1 --no-verify` leaves verification unrun; done without override remains refused.
 
-**6.0 Cloud egress gate (outline):**
+**6.0 Cloud egress gate (not run live):**
 
-1. No outbound request to a non-local destination without a consent prompt (watch with a local proxy or `lsof -i`).
-2. The prompt names the provider, the purpose and the data categories.
-3. Denying sends nothing and does not fall back to any other provider.
-4. A planted fake secret (`sk-test-CANARY`) in a project file is redacted, or the file is excluded; the canary never appears in the request or in the audit.
-5. With audit unavailable, the transfer is refused.
-6. Every adapter in the conformance suite is wrapped by the gate.
+1. Point `OLLAMA_HOST` at a non-loopback test server (or add a future cloud provider). Confirm chat refuses until an egress approver is registered and you consent.
+2. Deny consent; confirm no HTTP request leaves the machine and audit shows `egress.decided` denied.
+3. Approve once; confirm one transfer only (change payload → ask again).
+4. Plant `sk-test-CANARY` in chat context; confirm it does not appear in audit metadata (hash only).
+5. With audit journal unavailable, confirm transfer is refused.
+6. `tests/test_provider_conformance.py` must stay green in CI.
 
 **8.1 Claude Code reviewer (outline; requires owner authorization because it uses the real subscription):**
 

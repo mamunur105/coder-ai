@@ -102,8 +102,11 @@ def create_provider(settings: Any, credentials: CredentialStore | None = None,
                                     f"{env_var_name(spec.id)}.")
         api_key = resolved.secret
     from coder_ai.providers.audited import audited
+    from coder_ai.providers import egress_gate
 
-    return audited(spec.factory(settings, api_key))
+    provider = egress_gate.egress_wrap(spec.factory(settings, api_key),
+                                       egress_gate.egress_approver())
+    return audited(provider)
 
 
 def as_provider(client: Any) -> ChatProvider:

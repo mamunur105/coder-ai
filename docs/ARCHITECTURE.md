@@ -56,7 +56,8 @@ Legend: **Implemented** = in code with tests · **Partial** = foundation exists,
 | Deterministic verification | Done (5.3, [ADR-029](ADR-029-deterministic-task-verification.md)); manual checks and Windows/Linux pending | `agent/verification.py`, `plan run` / `plan verify`, completion gate in `progress.transition` |
 | Secure Git invocation (untrusted repository configuration) | Implemented (3.0, task 1) | `tools/safe_git.py`, tests in `tests/test_git_security.py`. See [Git trust boundary](#git-trust-boundary) |
 | Documented, reproducible test environment | Implemented (3.0, task 3) | README "Test environment" and `constraints.txt`; verified with Python 3.12 on macOS only (R-12) |
-| Official CLI adapter: Claude Code (read-only reviewer) | Planned ([ADR-012](ARCHITECTURE_DECISIONS.md#adr-012-official-claude-code-cli-integration)) | Phase placement pending D-005; boundary is the proposed resolution of D-003 (not yet approved). No code exists |
+| Cloud egress gate | Done (6.0, [ADR-030](ADR-030-cloud-egress-gate.md)); manual checks pending | `providers/egress_gate.py`, `providers/conformance.py`; non-local providers wrapped in `create_provider` |
+| Official CLI adapter: Claude Code (read-only reviewer) | Planned (6.1, [ADR-012](ARCHITECTURE_DECISIONS.md#adr-012-official-claude-code-cli-integration)); **blocked on D-003** | ADR-023 placement decided (D-005 option A). No adapter code yet |
 | Anthropic, OpenAI, Gemini API adapters | Planned (6.x) | Only when explicitly configured. No cloud code exists |
 | Cost-aware routing, escalation, usage reporting | Planned (7.x, [ADR-017](ARCHITECTURE_DECISIONS.md#adr-017-cost-aware-task-routing)) | |
 | Reviewer, supervisor, multi-task coordination | Planned (8.x) | |

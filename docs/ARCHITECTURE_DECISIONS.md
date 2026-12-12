@@ -37,6 +37,7 @@
 | [ADR-027](ADR-027-changesets-and-rollback.md) | Changesets, snapshots and rollback without Git (separate file) | Implemented (Phase 4.4), 2026-12-12; automated tests on macOS; manual checks and Windows/Linux pending |
 | [ADR-028](ADR-028-task-execution-engine.md) | Task execution engine (one plan task, changeset correlation) | Implemented (Phase 5.2), 2026-12-12; automated tests on macOS; manual checks and Windows/Linux pending; 5.1 blocked by D-001 |
 | [ADR-029](ADR-029-deterministic-task-verification.md) | Deterministic task verification and completion gate | Implemented (Phase 5.3), 2026-12-12; automated tests on macOS; manual checks and Windows/Linux pending |
+| [ADR-030](ADR-030-cloud-egress-gate.md) | Cloud egress gate and provider conformance (Phase 6.0) | Implemented (Phase 6.0), 2026-12-12; automated tests on macOS; manual checks and Windows/Linux pending |
 | [D-001](#d-001-non-native-tool-calling-models) | Non-native tool-calling models | **PENDING USER APPROVAL** |
 | [D-002](#d-002-credential-storage) | Credential storage | **Decided** 2026-12-11: OS credential store first, `CODER_AI_<PROVIDER>_API_KEY` as fallback only when no key is stored. Verified on the real macOS Keychain; Windows and Linux pending |
 | [D-003](#d-003-tool-and-data-boundary-for-official-cli-agents) | Tool and data boundary for official CLI agents such as Claude Code | **PROPOSED RESOLUTION** (read-only reviewer); pending final approval |
@@ -151,7 +152,7 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
 - **Status:** Accepted, 2026-12-01. Refines ADR-002. Today nothing is sent anywhere except to the configured Ollama host.
 - **Decision:** Project data (code, diffs, test output, context, conversation) is sent to an external provider, whether a cloud API or an official CLI tool that contacts its vendor, only with the user's explicit consent. The user can see what kind of data will be sent and to which provider. Sensitive content is redacted first. Local Only is the default.
 - **Consequences:** The cloud-egress gate (Phase 6.0) must cover CLI adapters as well as API adapters. How this applies to a CLI agent that can read files by itself is pending D-003.
-- **Until 6.0:** remote Ollama Cloud models are refused at startup, before each model request and when selecting a model ([ADR-020](ADR-020-model-identity-registry-and-capability-profiles.md), F8). No consent mechanism exists yet.
+- **Egress gate (6.0):** non-local HTTP endpoints require per-transfer consent via [ADR-030](ADR-030-cloud-egress-gate.md). Remote Ollama Cloud models are still refused ([ADR-020](ADR-020-model-identity-registry-and-capability-profiles.md), F8).
 
 ### ADR-016: Independent verification and definition of done
 

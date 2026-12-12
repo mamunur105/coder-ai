@@ -219,16 +219,15 @@ class NoActionTests(unittest.TestCase):
         self.assertEqual([result.status for result in outcome.results], ["rejected"] * 4)
         self.assertEqual(self.recorder.calls, [])
 
-    def test_a_person_still_decides_and_external_stays_denied(self) -> None:
-        """With a real approver, the person sees the exact call; external is never asked."""
+    def test_a_person_still_decides_and_external_is_asked_after_writes(self) -> None:
+        """With a real approver, writes are asked before external tools."""
         def refuse(request):
             """Record the request and refuse, as a careful person would."""
             self.asked.append(request)
             return False
         calls = [tool_call("write_note", text="CANARY"), tool_call("upload", text="secrets")]
         outcome, _ = self.run_turn([reply(calls=calls), reply("done")], refuse, FAKE_SYSTEM)
-        self.assertEqual([(request.tool, request.arguments) for request in self.asked],
-                         [("write_note", {"text": "CANARY"})])
+        self.assertEqual([request.tool for request in self.asked], ["write_note", "upload"])
         self.assertEqual(self.recorder.calls, [])
 
     def test_context_goes_in_a_data_message(self) -> None:

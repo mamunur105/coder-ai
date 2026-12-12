@@ -54,6 +54,7 @@ class Reason(str, Enum):
     DESTRUCTIVE_REQUIRES_CONFIRMATION = "destructive_requires_confirmation"
     NO_APPROVER = "no_approver"
     EGRESS_GATE_UNAVAILABLE = "egress_gate_unavailable"
+    EXTERNAL_REQUIRES_APPROVAL = "external_requires_approval"
     UNKNOWN_PERMISSION = "unknown_permission"
     POLICY_ERROR = "policy_error"
 
@@ -66,6 +67,7 @@ _REASON_OUTCOME = {
     Reason.DESTRUCTIVE_REQUIRES_CONFIRMATION: Outcome.ASK,
     Reason.NO_APPROVER: Outcome.DENY,
     Reason.EGRESS_GATE_UNAVAILABLE: Outcome.DENY,
+    Reason.EXTERNAL_REQUIRES_APPROVAL: Outcome.ASK,
     Reason.UNKNOWN_PERMISSION: Outcome.DENY,
     Reason.POLICY_ERROR: Outcome.DENY,
 }
@@ -80,6 +82,8 @@ _MESSAGES = {
     Reason.NO_APPROVER: "Not run: this action needs approval and nobody can approve it here.",
     Reason.EGRESS_GATE_UNAVAILABLE: "Not run: sending data outside this computer is not "
                                     "supported yet.",
+    Reason.EXTERNAL_REQUIRES_APPROVAL: "This tool sends data outside this computer and needs "
+                                       "your approval.",
     Reason.UNKNOWN_PERMISSION: "Not run: this tool's permission is not recognised.",
     Reason.POLICY_ERROR: "Not run: the permission check failed.",
 }
@@ -139,7 +143,13 @@ def decide(request: PolicyRequest) -> Decision:
     if request.permission == READ_ONLY and not request.destructive:
         return Decision(Outcome.ALLOW, Reason.READ_ONLY)
     if request.permission == EXTERNAL:
-        return Decision(Outcome.DENY, Reason.EGRESS_GATE_UNAVAILABLE)
+        from coder_ai.providers.egress_gate import gate_operational
+
+        if not gate_operational():
+            return Decision(Outcome.DENY, Reason.EGRESS_GATE_UNAVAILABLE)
+        if not request.approver_available:
+            return Decision(Outcome.DENY, Reason.NO_APPROVER)
+        return Decision(Outcome.ASK, Reason.EXTERNAL_REQUIRES_APPROVAL)
     if request.permission not in (WRITE, COMMAND):
         return Decision(Outcome.DENY, Reason.UNKNOWN_PERMISSION)
     if not request.approver_available:

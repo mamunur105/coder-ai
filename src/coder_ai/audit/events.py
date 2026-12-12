@@ -153,7 +153,8 @@ RECONCILED_RESULTS = frozenset({"unknown"})
 POLICY_DECISIONS = frozenset({"ask", "deny"})
 POLICY_REASONS = frozenset({"read_only", "write_requires_approval", "command_requires_approval",
                             "destructive_requires_confirmation", "no_approver",
-                            "egress_gate_unavailable", "unknown_permission", "policy_error"})
+                            "egress_gate_unavailable", "external_requires_approval",
+                            "unknown_permission", "policy_error"})
 
 
 @dataclass(frozen=True)
@@ -279,6 +280,17 @@ CATALOGUE: dict[str, EventSpec] = {spec.type: spec for spec in (
     _spec("task.verification_overridden", Category.APPROVAL, Importance.CRITICAL, (Action.APPROVE,),
           {O.SUCCEEDED},
           {"task": str, "note_length": int}, {ResourceKind.PLAN}),
+    _spec("egress.requested", Category.SECURITY, Importance.CRITICAL, (Action.REQUEST,),
+          {O.REQUESTED, O.SUCCEEDED, O.FAILED, O.CANCELLED, O.REFUSED, O.DENIED},
+          {"destination": str, "purpose": str, "categories": int, "content_hash": str, "bytes": int},
+          {ResourceKind.MODEL}),
+    _spec("egress.decided", Category.APPROVAL, Importance.CRITICAL, (Action.DECIDE,),
+          {O.ALLOWED, O.DENIED},
+          {"approved": bool, "content_hash": str}, {ResourceKind.MODEL}),
+    _spec("egress.transferred", Category.SECURITY, Importance.CRITICAL, (Action.RUN,),
+          {O.SUCCEEDED, O.FAILED, O.CANCELLED},
+          {"prompt_tokens": int, "completion_tokens": int, "total_tokens": int},
+          {ResourceKind.MODEL}),
 )}
 del O
 

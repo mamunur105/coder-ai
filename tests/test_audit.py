@@ -137,9 +137,10 @@ class EventValidationTests(unittest.TestCase):
             with self.subTest(case=case), self.assertRaises(ValueError):
                 case()
 
-    def test_reserved_future_namespaces_are_not_implemented(self) -> None:
-        """egress.* is reserved for Phase 6.0; policy.* holds only the Phase 4.1 events."""
-        self.assertFalse([name for name in CATALOGUE if name.split(".")[0] == "egress"])
+    def test_egress_events_are_catalogued(self) -> None:
+        """Phase 6.0 egress events are allowlisted."""
+        egress = sorted(name for name in CATALOGUE if name.startswith("egress."))
+        self.assertEqual(egress, ["egress.decided", "egress.requested", "egress.transferred"])
         self.assertEqual(sorted(name for name in CATALOGUE if name.startswith("policy.")),
                          ["policy.allowed", "policy.decided"])
 

@@ -55,11 +55,22 @@ class RuleTests(unittest.TestCase):
             self.assertEqual(decide(request("read_only", approver=approver)),
                              Decision(Outcome.ALLOW, Reason.READ_ONLY))
 
-    def test_external_is_denied_until_the_egress_gate_exists(self) -> None:
-        """Sending data off the computer is denied, even with an approver (P3)."""
-        for destructive, approver in itertools.product((False, True), repeat=2):
-            self.assertEqual(decide(request("external_requires_approval", destructive, approver)),
-                             Decision(Outcome.DENY, Reason.EGRESS_GATE_UNAVAILABLE))
+    def test_external_asks_when_gate_and_approver_exist(self) -> None:
+        """External tools need approval when the egress gate is operational (Phase 6.0)."""
+        for destructive in (False, True):
+            self.assertEqual(decide(request("external_requires_approval", destructive, True)),
+                             Decision(Outcome.ASK, Reason.EXTERNAL_REQUIRES_APPROVAL))
+
+    def test_external_denied_without_approver_or_gate(self) -> None:
+        """Without an approver, external tools are denied."""
+        self.assertEqual(decide(request("external_requires_approval", False, False)),
+                         Decision(Outcome.DENY, Reason.NO_APPROVER))
+        from coder_ai.providers.egress_gate import set_gate_operational
+
+        set_gate_operational(False)
+        self.addCleanup(lambda: set_gate_operational(True))
+        self.assertEqual(decide(request("external_requires_approval", False, True)),
+                         Decision(Outcome.DENY, Reason.EGRESS_GATE_UNAVAILABLE))
 
     def test_write_and_command_ask(self) -> None:
         """Write and command tools need a person's approval."""
@@ -252,14 +263,13 @@ class ExecutorPolicyTests(Journaled):
                           for event in decided},
                          {("denied", "critical", "no_approver", "deny", "component")})
 
-    def test_external_is_denied_and_nobody_is_asked(self) -> None:
-        """An external tool is denied even with a willing approver (P3)."""
+    def test_external_asks_then_runs_with_approval(self) -> None:
+        """An external tool asks when the gate exists and runs after approval."""
         result = self.run_call(self.executor(True), "upload", text="x")
-        self.assertEqual(result.status, STATUS_REJECTED)
-        self.assertIn("outside this computer", result.error)
-        self.assertEqual((self.asked, self.recorder.calls), ([], []))
+        self.assertEqual(result.status, STATUS_SUCCESS)
+        self.assertEqual(self.recorder.calls, [{"text": "x"}])
         self.assertEqual(self.records("policy.decided")[0]["metadata"]["reason"],
-                         "egress_gate_unavailable")
+                         "external_requires_approval")
 
     def test_policy_failure_denies(self) -> None:
         """A failing rule set denies even a read-only tool (P8)."""
