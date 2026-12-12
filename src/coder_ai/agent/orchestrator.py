@@ -422,6 +422,9 @@ class PlanOrchestrator:
         cancel: threading.Event | None = None,
         verify: bool = True,
         allow_retry: bool = True,
+        ai_review: bool = False,
+        review_provider: str | None = None,
+        egress_approver: Any | None = None,
     ) -> Any:
         """Run one task with tools; saves the plan and returns TaskRunResult."""
         from dataclasses import replace as dc_replace
@@ -440,6 +443,7 @@ class PlanOrchestrator:
         from coder_ai.agent.runner import run_task as execute_task
         from coder_ai.agent.schema import EXEC_SUCCEEDED, PLAN_APPROVED, VERIF_PASSED
         from coder_ai.agent.verification import verify_task
+        from coder_ai.review.config import load_reviewer_settings
 
         if recover:
             task = self._active().task(task_id)
@@ -530,6 +534,26 @@ class PlanOrchestrator:
                     project_id=self.context.project_id,
                     tool_calls=result.execution.tool_calls,
                 )
+        ai_review_record = None
+        if (
+            (ai_review or load_reviewer_settings().enabled)
+            and verification is not None
+            and verification.status == VERIF_PASSED
+        ):
+            from coder_ai.review.config import load_reviewer_settings
+            from coder_ai.review.workflow import review_plan_task
+
+            reviewed = review_plan_task(
+                plan,
+                task_id,
+                self.context.workspace.root,
+                load_reviewer_settings(),
+                explicit_provider=review_provider,
+                approver=egress_approver,
+                project_id=self.context.project_id,
+            )
+            plan = reviewed.plan
+            ai_review_record = reviewed.review
         plan = self._save(plan)
         return dc_replace(
             result,
@@ -537,7 +561,31 @@ class PlanOrchestrator:
             verification=verification,
             failure_classification=classification,
             retry_rounds=retry_rounds,
+            ai_review=ai_review_record,
         )
+
+    def run_ai_review(
+        self,
+        task_id: str,
+        *,
+        review_provider: str | None = None,
+        egress_approver: Any | None = None,
+    ) -> Any:
+        """Run AI review for one task after deterministic verification."""
+        from coder_ai.review.config import load_reviewer_settings
+        from coder_ai.review.workflow import review_plan_task
+
+        outcome = review_plan_task(
+            self._active(),
+            task_id,
+            self.context.workspace.root,
+            load_reviewer_settings(),
+            explicit_provider=review_provider,
+            approver=egress_approver,
+            project_id=self.context.project_id,
+        )
+        self._save(outcome.plan)
+        return outcome
 
     def verify_task(self, task_id: str, *, cancel: threading.Event | None = None) -> Any:
         """Re-run deterministic verification for one task."""

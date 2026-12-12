@@ -74,7 +74,7 @@ Status of every phase below: **Planned** (not started), unless marked otherwise.
 
 | Phase | Scope | Depends on | Done when |
 |---|---|---|---|
-| 8.1 | Configurable AI reviewer with structured findings, after deterministic checks | 5.3, 7.1 | Rejections create actionable rework |
+| 8.1 | **Done (2026-12-12), [ADR-039](ADR-039-ai-reviewer-role.md).** Configurable reviewer role after verification; structured findings on `Task.ai_review`; `coder plan review` / `plan run --review`; `[reviewer]` config. Reuses CLI adapters + egress; Gemini manual-only.<br>**Verification:** `tests/test_task_ai_review.py`. **Not verified:** live subscriptions; Windows/Linux; Gemini live read-only mode. | 5.3, 7.1 | Rejections create actionable rework (stored; not auto-applied) |
 | 8.2 | Configurable AI supervisor (any capable provider) | 8.1, 7.2 | Accept, reject and escalate flows work |
 | 8.3 | Multi-task coordination: sequential first, optional parallel later (disjoint files only) | 8.2 | No conflicting file edits (tested) |
 

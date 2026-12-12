@@ -155,6 +155,26 @@ def build_parser() -> argparse.ArgumentParser:
                      help="do not run deterministic verification after a successful run")
     run.add_argument("--no-retry", action="store_true",
                      help="do not automatically retry safe local execution failures")
+    run.add_argument("--review", action="store_true",
+                     help="run configured AI review after verification passes")
+    run.add_argument(
+        "--review-provider",
+        metavar="PROVIDER",
+        help="review provider for --review (default: config or auto routing)",
+    )
+    plan_review = plan_actions.add_parser(
+        "review",
+        help="run AI review for a task after deterministic verification passed",
+    )
+    plan_review.add_argument("task_id", help="task id, for example T1")
+    plan_review.add_argument(
+        "--provider",
+        dest="review_provider",
+        metavar="PROVIDER",
+        help="claude-code, openai-codex, or gemini-cli (explicit)",
+    )
+    plan_review.add_argument("--yes", action="store_true", help="approve egress without prompting")
+    plan_review.add_argument("--json", action="store_true", help="print machine-readable JSON")
     verify = plan_actions.add_parser("verify", help="re-run deterministic verification for a task")
     route = plan_actions.add_parser(
         "route",
@@ -911,7 +931,9 @@ def run_review(action: str | None, args: argparse.Namespace) -> int:
             plans.load()
             if plans.plan is None:
                 raise PlanError("There is no active plan.")
-            result = run_review_for_task(reviewer, plans.plan, args.task, manager.workspace.root)
+            result = run_review_for_task(
+                reviewer, plans.plan, args.task, manager.workspace.root,
+                require_verification_passed=True)
         else:
             _print_report("coder review run needs --task TASK_ID or --packet-file PATH.",
                           file=sys.stderr)
@@ -1145,7 +1167,58 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
                 ]
                 _print_report("\n".join(lines))
             return 0 if execution.outcome == "selected" or execution.analysis.role == "reviewer" else 1
+        elif action == "review":
+            from coder_ai.providers import egress_gate
+            from coder_ai.review.workflow import ReviewWorkflowError
+
+            previous = egress_gate.egress_approver()
+
+            def review_approver(view: egress_gate.EgressConsentView) -> bool:
+                if args.yes:
+                    return True
+                _print_report(view.preview)
+                return _confirm("Send this review packet to the external reviewer?")
+
+            egress_gate.set_egress_approver(review_approver)
+            try:
+                outcome = plans.run_ai_review(
+                    args.task_id,
+                    review_provider=args.review_provider,
+                    egress_approver=review_approver,
+                )
+            except ReviewWorkflowError as error:
+                _print_report(str(error), file=sys.stderr)
+                return 1
+            finally:
+                egress_gate.set_egress_approver(previous)
+            review = outcome.review
+            if as_json:
+                payload = {
+                    "task": outcome.task_id,
+                    "status": review.status,
+                    "provider": review.provider_id,
+                    "summary": review.summary,
+                    "findings": [
+                        {
+                            "id": item.finding_id,
+                            "severity": item.severity,
+                            "category": item.category,
+                            "title": item.title,
+                            "explanation": item.explanation,
+                            "file": item.file,
+                            "line": item.line,
+                        }
+                        for item in review.findings
+                    ],
+                }
+                print(json.dumps(payload, indent=2))
+            else:
+                print(f"AI review {review.status} via {review.provider_id}: {review.summary}")
+                for item in review.findings:
+                    print(f"- [{item.severity}] {item.title} ({item.category})")
+            return 0 if review.status == "passed" else 1
         elif action == "run":
+            from coder_ai.review.config import load_reviewer_settings
             from coder_ai.tools.builtin import builtin_registry
             from coder_ai.tools.capability import CapabilityGate
             from coder_ai.tools.permissions import ApprovalRequest
@@ -1168,9 +1241,33 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
                     f"{request.impact}")
                 return _confirm(f"Approve {request.tool} for this task?")
 
-            result = plans.run_task(
-                args.task_id, provider, provider.model, registry, cli_approve, capability,
-                recover=args.recover, verify=not args.no_verify, allow_retry=not args.no_retry)
+            from coder_ai.providers import egress_gate
+
+            review_settings = load_reviewer_settings()
+            review_wanted = (
+                args.review or args.review_provider is not None or review_settings.enabled
+            )
+            previous_egress = egress_gate.egress_approver()
+            review_approver = None
+            if review_wanted:
+                def review_approver(view: egress_gate.EgressConsentView) -> bool:
+                    if as_json:
+                        return False
+                    _print_report(view.preview)
+                    return _confirm("Send this review packet to the external reviewer?")
+
+                egress_gate.set_egress_approver(review_approver)
+            try:
+                result = plans.run_task(
+                    args.task_id, provider, provider.model, registry, cli_approve, capability,
+                    recover=args.recover, verify=not args.no_verify, allow_retry=not args.no_retry,
+                    ai_review=args.review or review_settings.enabled,
+                    review_provider=args.review_provider,
+                    egress_approver=review_approver,
+                )
+            finally:
+                if review_wanted:
+                    egress_gate.set_egress_approver(previous_egress)
             task_after = result.plan.task(result.task_id)
             exit_ok = result.execution.status == "succeeded"
             if result.verification is not None:
@@ -1209,8 +1306,12 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
                     print(f"Automatic retries used: {result.retry_rounds}.")
                 if result.failure_classification is not None:
                     _print_report(result.failure_classification.summary())
+                if result.ai_review is not None:
+                    print(f"AI review: {result.ai_review.status} — {result.ai_review.summary}")
                 if result.error:
                     _print_report(result.error, file=sys.stderr)
+            if result.ai_review is not None and result.ai_review.status in ("failed", "refused"):
+                exit_ok = False
             return 0 if exit_ok else 1
         elif action == "verify":
             result = plans.verify_task(args.task_id)

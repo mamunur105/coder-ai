@@ -322,6 +322,77 @@ class TaskVerification:
 
 
 @dataclass(frozen=True)
+class StoredReviewFinding:
+    """One AI reviewer finding stored on a task (proposals only)."""
+
+    finding_id: str
+    severity: str
+    category: str
+    title: str
+    explanation: str
+    file: str | None = None
+    line: int | None = None
+    evidence: str | None = None
+    remediation: str | None = None
+    confidence: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "StoredReviewFinding":
+        """Rebuild from stored data."""
+        data = _object(
+            data, "ai_finding",
+            ("finding_id", "severity", "category", "title", "explanation"),
+            ("file", "line", "evidence", "remediation", "confidence"),
+        )
+        line = data.get("line")
+        if line is not None and (not isinstance(line, int) or line < 0):
+            raise PlanDataError("ai_finding line must be a non-negative integer or omitted")
+        return cls(
+            _text(data["finding_id"], "finding_id"),
+            _text(data["severity"], "severity"),
+            _text(data["category"], "category"),
+            _text(data["title"], "title"),
+            _text(data["explanation"], "explanation"),
+            _text(data.get("file"), "file", allow_none=True),
+            line,
+            _text(data.get("evidence"), "evidence", allow_none=True),
+            _text(data.get("remediation"), "remediation", allow_none=True),
+            _text(data.get("confidence"), "confidence", allow_none=True),
+        )
+
+
+@dataclass(frozen=True)
+class TaskAiReview:
+    """External AI review outcome for one task (Phase 8.1)."""
+
+    started_at: str
+    ended_at: str | None
+    status: str
+    provider_id: str
+    findings: tuple[StoredReviewFinding, ...]
+    summary: str
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "TaskAiReview":
+        """Rebuild from stored data."""
+        data = _object(
+            data, "ai_review",
+            ("started_at", "ended_at", "status", "provider_id", "findings", "summary"),
+        )
+        return cls(
+            _text(data["started_at"], "started_at"),
+            _text(data.get("ended_at"), "ended_at", allow_none=True),
+            _text(data["status"], "status"),
+            _text(data["provider_id"], "provider_id"),
+            tuple(StoredReviewFinding.from_dict(item) for item in _list(data["findings"], "findings")),
+            _text(data["summary"], "summary"),
+        )
+
+
+AI_REVIEW_STATUSES = ("passed", "failed", "refused", "skipped")
+
+
+@dataclass(frozen=True)
 class Completion:
     """Who marked a task done, when, and their note."""
 
@@ -366,6 +437,7 @@ class Task:
     verification_record: TaskVerification | None = None
     failure_history: tuple[TaskFailureRecord, ...] = ()
     retry_state: TaskRetryState | None = None
+    ai_review: TaskAiReview | None = None
 
     @property
     def number(self) -> int:
@@ -380,7 +452,7 @@ class Task:
                  "acceptance_criteria", "verification", "complexity", "created_at", "updated_at")
         data = _object(data, "task", names,
                        ("status_reason", "completion", "source", "revision", "execution",
-                        "verification_record", "failure_history", "retry_state"))
+                        "verification_record", "failure_history", "retry_state", "ai_review"))
         task_id = _text(data["id"], "task id")
         if not TASK_ID.match(task_id):
             raise PlanDataError(f"invalid task id {task_id!r}")
@@ -414,6 +486,8 @@ class Task:
             ),
             retry_state=TaskRetryState.from_dict(data["retry_state"])
             if data.get("retry_state") is not None else None,
+            ai_review=TaskAiReview.from_dict(data["ai_review"])
+            if data.get("ai_review") is not None else None,
         )
 
 

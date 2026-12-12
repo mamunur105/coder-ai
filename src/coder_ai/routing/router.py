@@ -112,10 +112,15 @@ class TaskRouter:
         task: Task,
         *,
         reviewer_id: str | None = None,
+        allow_executor_task: bool = False,
     ) -> RoutingDecision:
         """Suggest or validate a CLI reviewer; Gemini is never auto-selected."""
         analysis = analyze_task(task)
-        if analysis.role != "reviewer" and CAP_EXTERNAL_REVIEW_CLI not in analysis.required_capabilities:
+        if (
+            not allow_executor_task
+            and analysis.role != "reviewer"
+            and CAP_EXTERNAL_REVIEW_CLI not in analysis.required_capabilities
+        ):
             return RoutingDecision(
                 analysis,
                 "refused",

@@ -67,7 +67,7 @@ So far the TUI was checked only through Textual's headless driver. Run these in 
 
 ## 4. Phases 4.1, 6.0 and 8.1
 
-Phases 4.1–4.2 and **6.0** ([ADR-030](ADR-030-cloud-egress-gate.md), `tests/test_egress_gate.py`) are **implemented and covered by automated tests on macOS**; the manual checks below, and Windows/Linux runs, have **not** been done. Phase 8.1 is **not implemented** ([DECISION_BRIEF_4.1_6.0_8.1.md](DECISION_BRIEF_4.1_6.0_8.1.md)).
+Phases 4.1–4.2, **6.0**, and **8.1** ([ADR-039](ADR-039-ai-reviewer-role.md)) are **implemented and covered by automated tests on macOS**; the manual checks below, and Windows/Linux runs, have **not** been done.
 
 **4.1 Policy engine (runnable; use a disposable home folder so the real journal is untouched):**
 
@@ -196,3 +196,13 @@ Read-only tools still record one `policy.allowed` event per call. Phase 4.3 adde
 2. `plan run T1 --no-retry` performs a single attempt even when the failure is retryable.
 3. After a failed run that executed tools, automatic retry must not run until you rollback or recover manually.
 4. Verification failure does not trigger execution retry; fixing tests and `plan verify` is the path forward.
+
+## 12. Phase 8.1 — configurable AI reviewer
+
+**Not run.** Automated coverage is in `tests/test_task_ai_review.py`. Windows and Linux are not verified.
+
+1. Complete `plan run` with verification passing; run `coder plan review T1` (or `plan run T1 --review`). Egress preview appears before transfer; denying sends nothing.
+2. `coder plan review T1` before verification passes is refused.
+3. `coder audit list` shows `task.review.completed` with counts only (no finding text).
+4. Findings appear on the task record (`plan export` JSON `ai_review`) but no files change automatically.
+5. With `[reviewer] provider = "gemini-cli"` (explicit), review may run with unverified warning; automatic routing must still never pick Gemini when `provider = auto`.

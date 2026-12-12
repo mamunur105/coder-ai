@@ -20,9 +20,12 @@ def run_review_for_task(
     plan: Plan,
     task_id: str,
     workspace: Path,
+    *,
+    require_verification_passed: bool = False,
 ) -> ReviewResult:
-    """Build a packet from a plan task and run Claude Code review."""
-    packet = packet_for_task(plan, task_id, workspace)
+    """Build a packet from a plan task and run external review."""
+    packet = packet_for_task(
+        plan, task_id, workspace, require_verification_passed=require_verification_passed)
     return run_review(reviewer, packet)
 
 

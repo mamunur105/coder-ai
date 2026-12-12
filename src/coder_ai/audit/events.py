@@ -173,6 +173,7 @@ TASK_FAILURE_CATEGORIES = frozenset({
     "unknown",
 })
 TASK_RETRY_ACTIONS = frozenset({"retry", "stop"})
+TASK_AI_REVIEW_STATUSES = frozenset({"passed", "failed", "refused", "skipped"})
 TASK_RETRY_REASONS = frozenset({
     "safe_local_retry",
     "not_eligible",
@@ -323,6 +324,11 @@ CATALOGUE: dict[str, EventSpec] = {spec.type: spec for spec in (
           {O.SUCCEEDED, O.REFUSED},
           {"task": str, "action": TASK_RETRY_ACTIONS, "attempt": int,
            "reason": TASK_RETRY_REASONS},
+          {ResourceKind.PLAN}),
+    _spec("task.review.completed", Category.SECURITY, Importance.NORMAL, (Action.RUN,),
+          {O.SUCCEEDED, O.FAILED, O.REFUSED},
+          {"task": str, "provider": str, "status": TASK_AI_REVIEW_STATUSES,
+           "findings": int, "critical": int, "error": int, "warn": int},
           {ResourceKind.PLAN}),
     _spec("task.verified", Category.USER, Importance.CRITICAL, (Action.VERIFY,),
           {O.SUCCEEDED, O.FAILED, O.CANCELLED, O.REFUSED},

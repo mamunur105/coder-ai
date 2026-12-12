@@ -38,6 +38,10 @@ DEFAULT_CONFIG_TEMPLATE = f"""\
 [ollama]
 # host = "{DEFAULT_BASE_URL}"
 # model = "{DEFAULT_MODEL}"
+
+# Optional external reviewer after verification (Phase 8.1):
+# [reviewer]
+# enabled = false
 """
 
 
