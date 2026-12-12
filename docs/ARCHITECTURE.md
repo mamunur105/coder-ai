@@ -38,7 +38,7 @@ Legend: **Implemented** = in code with tests · **Partial** = foundation exists,
 | Permission levels for write / command / external | Partial | Defined in `tools/permissions.py`, fixed in code, no tool uses them |
 | Project context, retrieval, budget, conversation memory, redaction | Implemented | `context/` |
 | Planning and task tracking | Implemented (2.8); task **execution** done (5.2, [ADR-028](ADR-028-task-execution-engine.md)) | `agent/` plans and states; `coder plan run TASK` runs one tool-capable task through the executor; manual TUI and Windows/Linux pending |
-| Retries | Partial | One corrective planner retry; per-turn tool limits. No cross-provider retry |
+| Retries | Partial (7.2, [ADR-038](ADR-038-task-retry.md)) | Planner retry; bounded local execution retry before tool calls; no cross-provider retry |
 | External supervisor | Partial (placeholder) | Status line shows "Not configured" |
 | Logging | Partial | Log folder is created; nothing is written. Actions are recorded in the audit journal instead (3.5) |
 | Provider-neutral interface | Implemented (3.1) | `providers/`: `ChatProvider` contract, capabilities, normalized errors; Ollama adapter; provider selection. See [Provider-neutral interface](#provider-neutral-interface) |
@@ -364,7 +364,9 @@ Each adapter owns authentication (or, for CLI adapters, delegates it entirely to
 
 Phase **7.1** (implemented, [ADR-037](ADR-037-task-router.md)): deterministic task analysis and validation of the **explicit** local executor model before `plan run`; separate review routing; audit `routing.decided`. No automatic provider or model switching.
 
-Phase **7.2+** (planned): full cost-aware ranking, retries, and Controlled Escalation per [ADR-017](ARCHITECTURE_DECISIONS.md#adr-017-cost-aware-task-routing).
+Phase **7.2** (implemented, [ADR-038](ADR-038-task-retry.md)): structured failure classification and bounded local execution retries; premium Controlled Escalation remains deferred (D-004).
+
+Phase **7.2+** (planned): full cost-aware ranking and cross-model escalation per [ADR-017](ARCHITECTURE_DECISIONS.md#adr-017-cost-aware-task-routing).
 
 1. **Filter:** keep only providers and models whose verified capabilities fit the task (tool calling, structured output, context size) and that the user permits (Local Only by default).
 2. **Prefer local:** rank local models by verified capability, task complexity, reliability, latency and hardware fit.

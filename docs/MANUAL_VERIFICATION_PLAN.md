@@ -187,3 +187,12 @@ Read-only tools still record one `policy.allowed` event per call. Phase 4.3 adde
 4. With only Gemini CLI installed among reviewers, automatic review routing reports `gemini_not_auto_routed` or `no_reviewer_eligible`, not silent selection of Gemini.
 5. `coder review run --provider gemini-cli` (explicit) still works when probe-enabled; routing reason is `reviewer_explicit_unverified`.
 6. Changing the active Ollama model to one that failed `coder models` eligibility does not switch models automatically; `plan run` refuses with an explicit registry message.
+
+## 11. Phase 7.2 — failure classification and retry
+
+**Not run.** Automated coverage is in `tests/test_retry.py`. Windows and Linux are not verified.
+
+1. Provoke a local model error before any tool calls (e.g. stop Ollama briefly); `plan run` may retry up to two times, then stop with a classified failure; audit shows `task.failure.classified` and `task.retry.decided`.
+2. `plan run T1 --no-retry` performs a single attempt even when the failure is retryable.
+3. After a failed run that executed tools, automatic retry must not run until you rollback or recover manually.
+4. Verification failure does not trigger execution retry; fixing tests and `plan verify` is the path forward.

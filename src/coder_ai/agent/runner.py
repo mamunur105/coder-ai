@@ -55,6 +55,8 @@ class TaskRunResult:
     execution: TaskExecution
     error: str | None = None
     verification: Any | None = None
+    failure_classification: Any | None = None
+    retry_rounds: int = 0
 
 
 def heal_interrupted_executions(plan: Plan) -> Plan:

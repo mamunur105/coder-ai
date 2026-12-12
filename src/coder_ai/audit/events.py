@@ -159,6 +159,27 @@ TASK_COMPLEXITIES = frozenset({"small", "medium", "large", "unknown"})
 ROUTING_OUTCOMES_META = frozenset({"selected", "refused", "no_match"})
 ROUTING_ROLES = frozenset({"executor", "reviewer"})
 ROUTING_CATEGORIES = frozenset({"implementation", "verification", "review", "research", "general"})
+TASK_FAILURE_CATEGORIES = frozenset({
+    "provider_unavailable",
+    "provider_execution_error",
+    "tool_execution_error",
+    "timeout",
+    "task_cancelled",
+    "verification_failure",
+    "policy_denial",
+    "invalid_plan_state",
+    "interrupted_execution",
+    "context_overflow",
+    "unknown",
+})
+TASK_RETRY_ACTIONS = frozenset({"retry", "stop"})
+TASK_RETRY_REASONS = frozenset({
+    "safe_local_retry",
+    "not_eligible",
+    "retry_limit",
+    "retries_disabled",
+})
+
 ROUTING_REASONS = frozenset({
     "local_executor_selected",
     "explicit_selection_valid",
@@ -293,6 +314,16 @@ CATALOGUE: dict[str, EventSpec] = {spec.type: spec for spec in (
     _spec("task.executed", Category.USER, Importance.CRITICAL, (Action.RUN,),
           {O.SUCCEEDED, O.FAILED, O.CANCELLED},
           {"task": str, "tool_calls": int, "changeset_id": str}, {ResourceKind.PLAN}),
+    _spec("task.failure.classified", Category.USER, Importance.NORMAL, (Action.DECIDE,),
+          {O.FAILED, O.REFUSED},
+          {"task": str, "category": TASK_FAILURE_CATEGORIES, "retryable": bool,
+           "tool_calls": int},
+          {ResourceKind.PLAN}),
+    _spec("task.retry.decided", Category.USER, Importance.NORMAL, (Action.DECIDE,),
+          {O.SUCCEEDED, O.REFUSED},
+          {"task": str, "action": TASK_RETRY_ACTIONS, "attempt": int,
+           "reason": TASK_RETRY_REASONS},
+          {ResourceKind.PLAN}),
     _spec("task.verified", Category.USER, Importance.CRITICAL, (Action.VERIFY,),
           {O.SUCCEEDED, O.FAILED, O.CANCELLED, O.REFUSED},
           {"task": str, "checks": int, "passed": int,

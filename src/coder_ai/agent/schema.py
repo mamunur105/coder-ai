@@ -188,6 +188,49 @@ class Question:
 
 
 @dataclass(frozen=True)
+class TaskFailureRecord:
+    """One classified failure on a task (Phase 7.2); no message body."""
+
+    at: str
+    category: str
+    retryable: bool
+    run_id: str
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "TaskFailureRecord":
+        """Rebuild from stored data."""
+        data = _object(data, "failure", ("at", "category", "retryable", "run_id"))
+        if not isinstance(data["retryable"], bool):
+            raise PlanDataError("failure retryable must be true or false")
+        return cls(
+            _text(data["at"], "at"),
+            _text(data["category"], "category"),
+            data["retryable"],
+            _text(data["run_id"], "run_id"),
+        )
+
+
+@dataclass(frozen=True)
+class TaskRetryState:
+    """Automatic retry counters for one task (Phase 7.2)."""
+
+    retries_used: int
+    last_failure_category: str | None
+    last_failure_at: str | None
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "TaskRetryState":
+        """Rebuild from stored data."""
+        data = _object(data, "retry_state", ("retries_used",), ("last_failure_category",
+                                                                 "last_failure_at"))
+        return cls(
+            _int(data["retries_used"], "retries_used"),
+            _text(data.get("last_failure_category"), "last_failure_category", allow_none=True),
+            _text(data.get("last_failure_at"), "last_failure_at", allow_none=True),
+        )
+
+
+@dataclass(frozen=True)
 class TaskExecution:
     """One tool-driven attempt to carry out a task (Phase 5.2)."""
 
@@ -321,6 +364,8 @@ class Task:
     revision: int = 1
     execution: TaskExecution | None = None
     verification_record: TaskVerification | None = None
+    failure_history: tuple[TaskFailureRecord, ...] = ()
+    retry_state: TaskRetryState | None = None
 
     @property
     def number(self) -> int:
@@ -335,7 +380,7 @@ class Task:
                  "acceptance_criteria", "verification", "complexity", "created_at", "updated_at")
         data = _object(data, "task", names,
                        ("status_reason", "completion", "source", "revision", "execution",
-                        "verification_record"))
+                        "verification_record", "failure_history", "retry_state"))
         task_id = _text(data["id"], "task id")
         if not TASK_ID.match(task_id):
             raise PlanDataError(f"invalid task id {task_id!r}")
@@ -363,6 +408,12 @@ class Task:
             if data.get("execution") is not None else None,
             verification_record=TaskVerification.from_dict(data["verification_record"])
             if data.get("verification_record") is not None else None,
+            failure_history=tuple(
+                TaskFailureRecord.from_dict(item)
+                for item in _list(data.get("failure_history") or [], "failure_history")
+            ),
+            retry_state=TaskRetryState.from_dict(data["retry_state"])
+            if data.get("retry_state") is not None else None,
         )
 
 

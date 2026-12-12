@@ -68,7 +68,7 @@ Status of every phase below: **Planned** (not started), unless marked otherwise.
 | Phase | Scope | Depends on | Done when |
 |---|---|---|---|
 | 7.1 | **Done (2026-12-12), [ADR-037](ADR-037-task-router.md).** Deterministic task analysis; execution routing validates explicit Ollama model + tool capability; review routing separate from executors; `routing.decided` audit; `coder plan route`. No auto model switch, no escalation (7.2). Gemini not auto-routed.<br>**Verification:** `tests/test_routing.py`. **Not verified:** live multi-model routing; Windows/Linux. | 3.4, 5.2 | Every routing decision is recorded with its reasons |
-| 7.2 | Failure classification, retry management and Controlled Escalation (automatic only between configured local models; external escalation only with explicit permission, [ADR-011](ARCHITECTURE_DECISIONS.md#adr-011-optional-premium-escalation-with-explicit-permission)); repeated-failure detection; safe stop and report | 7.1, 5.3, Phase 6 | No endless retry loops (tested) |
+| 7.2 | **Done (2026-12-12), [ADR-038](ADR-038-task-retry.md).** Failure classification; bounded automatic local retry (`MAX_AUTOMATIC_RETRIES=2`) for safe failures before tool calls; `task.failure.classified` / `task.retry.decided` audit; `--no-retry`. No provider switch, no external escalation (premium escalation deferred per D-004).<br>**Verification:** `tests/test_retry.py`. **Not verified:** manual CLI; Windows/Linux; cross-model escalation. | 7.1, 5.3, Phase 6 | No endless retry loops (tested) |
 
 ### Phase 8: AI Review and Supervision
 

@@ -421,12 +421,24 @@ class PlanOrchestrator:
         recover: bool = False,
         cancel: threading.Event | None = None,
         verify: bool = True,
+        allow_retry: bool = True,
     ) -> Any:
         """Run one task with tools; saves the plan and returns TaskRunResult."""
         from dataclasses import replace as dc_replace
 
+        from coder_ai.agent.failure import (
+            classify_for_task,
+            classify_verification_failure,
+        )
+        from coder_ai.agent.retry_audit import record_failure_classified, record_retry_decided
+        from coder_ai.agent.retry_policy import (
+            clear_execution_for_retry,
+            decide_automatic_retry,
+            plan_after_failure,
+            retry_decision_message,
+        )
         from coder_ai.agent.runner import run_task as execute_task
-        from coder_ai.agent.schema import EXEC_SUCCEEDED, PLAN_APPROVED
+        from coder_ai.agent.schema import EXEC_SUCCEEDED, PLAN_APPROVED, VERIF_PASSED
         from coder_ai.agent.verification import verify_task
 
         if recover:
@@ -460,18 +472,72 @@ class PlanOrchestrator:
             if decision.outcome != "selected":
                 raise PlanError(decision.summary())
 
-        result = execute_task(
-            plan, task_id, self.context, provider, model, registry, approver,
-            capability, recover=recover, cancel=cancel)
-        plan = result.plan
+        retry_rounds = 0
+        classification = None
+        while True:
+            result = execute_task(
+                plan, task_id, self.context, provider, model, registry, approver,
+                capability, recover=recover, cancel=cancel)
+            plan = result.plan
+            recover = False
+            if result.execution.status == EXEC_SUCCEEDED:
+                break
+            task_now = plan.task(task_id)
+            if task_now is None:
+                break
+            classification = classify_for_task(task_now, result)
+            record_failure_classified(
+                plan_id=plan.id,
+                task_id=task_id,
+                classification=classification,
+                project_id=self.context.project_id,
+                tool_calls=result.execution.tool_calls,
+            )
+            decision = decide_automatic_retry(
+                classification, task_now, allow_retry=allow_retry)
+            record_retry_decided(
+                plan_id=plan.id,
+                task_id=task_id,
+                decision=decision,
+                project_id=self.context.project_id,
+            )
+            incremented = decision.action == "retry"
+            plan = plan_after_failure(plan, task_id, classification, incremented_retry=incremented)
+            if decision.action != "retry":
+                plan = self._save(plan)
+                result = dc_replace(
+                    result,
+                    plan=plan,
+                    error=(result.error or classification.summary()
+                           + " " + retry_decision_message(decision)),
+                )
+                break
+            plan = clear_execution_for_retry(plan, task_id)
+            plan = self._save(plan)
+            retry_rounds += 1
         verification = None
         if (verify and result.execution.status == EXEC_SUCCEEDED
                 and not (cancel and cancel.is_set())):
             verified = verify_task(plan, task_id, self.context.workspace, cancel=cancel)
             plan = verified.plan
             verification = verified.verification
+            if verification.status != VERIF_PASSED:
+                vf = classify_verification_failure(verification)
+                record_failure_classified(
+                    plan_id=plan.id,
+                    task_id=task_id,
+                    classification=vf,
+                    project_id=self.context.project_id,
+                    tool_calls=result.execution.tool_calls,
+                )
         plan = self._save(plan)
-        return dc_replace(result, plan=plan, verification=verification)
+        return dc_replace(
+            result,
+            plan=plan,
+            verification=verification,
+            failure_classification=classification,
+            retry_rounds=retry_rounds,
+        )
 
     def verify_task(self, task_id: str, *, cancel: threading.Event | None = None) -> Any:
         """Re-run deterministic verification for one task."""

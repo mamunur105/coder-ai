@@ -153,6 +153,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="clear an interrupted run record before starting again")
     run.add_argument("--no-verify", action="store_true",
                      help="do not run deterministic verification after a successful run")
+    run.add_argument("--no-retry", action="store_true",
+                     help="do not automatically retry safe local execution failures")
     verify = plan_actions.add_parser("verify", help="re-run deterministic verification for a task")
     route = plan_actions.add_parser(
         "route",
@@ -1168,7 +1170,7 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
 
             result = plans.run_task(
                 args.task_id, provider, provider.model, registry, cli_approve, capability,
-                recover=args.recover, verify=not args.no_verify)
+                recover=args.recover, verify=not args.no_verify, allow_retry=not args.no_retry)
             task_after = result.plan.task(result.task_id)
             exit_ok = result.execution.status == "succeeded"
             if result.verification is not None:
@@ -1203,6 +1205,10 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
                           f"{result.verification.summary}")
                     if task_after is not None and task_after.status == "completed":
                         print(f"{result.task_id} marked completed after verification passed.")
+                if result.retry_rounds:
+                    print(f"Automatic retries used: {result.retry_rounds}.")
+                if result.failure_classification is not None:
+                    _print_report(result.failure_classification.summary())
                 if result.error:
                     _print_report(result.error, file=sys.stderr)
             return 0 if exit_ok else 1
