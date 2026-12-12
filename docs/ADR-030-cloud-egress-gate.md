@@ -24,5 +24,5 @@ Phase 4.1 denied `external_requires_approval` tools until an egress gate existed
 ## Consequences
 
 - Remote `OLLAMA_HOST` values that worked before now need per-request egress consent.
-- Phase 6.1 remains blocked on **D-003** until approved; the gate is ready for CLI adapters.
+- **D-003** was approved 2026-12-12 ([ADR-031](ADR-031-claude-code-reviewer-boundary.md)); the gate is required for CLI review transfers in Phase 6.1.
 - D-004 escalation wording is still **proposed**; this gate uses the same per-transfer binding shape for when D-004 is approved.

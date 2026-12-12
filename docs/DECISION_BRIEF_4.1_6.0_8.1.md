@@ -1,6 +1,6 @@
 # Decision brief: Phases 4.1, 6.0, 6.1 and 8.1
 
-> **Status: PARTLY DECIDED (2026-12-12).** The project owner approved P1–P12 ([ADR-022](ADR-022-policy-engine.md)), the one-call scope for local tool approvals (under D-004), and D-005 option A ([ADR-023](ARCHITECTURE_DECISIONS.md#adr-023-roadmap-placement-of-the-claude-code-cli-adapter)). Still unresolved: D-003, D-004's escalation resolution, E1–E9, A1–A8, R1–R6. The tables below keep the analysis as written before approval. Related: [Phase 4.1 specification](PHASE_4.1_POLICY_ENGINE_SPEC.md) · [Roadmap](ROADMAP.md) · [Architecture decisions](ARCHITECTURE_DECISIONS.md) · [Architecture](ARCHITECTURE.md) · [ADR-021](ADR-021-append-only-audit-journal.md) · [Manual verification plan](MANUAL_VERIFICATION_PLAN.md)
+> **Status: PARTLY DECIDED (updated 2026-12-12).** The project owner approved P1–P12 ([ADR-022](ADR-022-policy-engine.md)), the one-call scope for local tool approvals (under D-004), D-005 option A ([ADR-023](ARCHITECTURE_DECISIONS.md#adr-023-roadmap-placement-of-the-claude-code-cli-adapter)), and **D-003 / A1** (read-only reviewer, Option A, [ADR-031](ADR-031-claude-code-reviewer-boundary.md)). Still unresolved: D-004's escalation resolution, E1–E9, A2–A8, R1–R6. The tables below keep the analysis as written before approval. Related: [Phase 4.1 specification](PHASE_4.1_POLICY_ENGINE_SPEC.md) · [Roadmap](ROADMAP.md) · [Architecture decisions](ARCHITECTURE_DECISIONS.md) · [Architecture](ARCHITECTURE.md) · [ADR-021](ADR-021-append-only-audit-journal.md) · [Manual verification plan](MANUAL_VERIFICATION_PLAN.md)
 >
 > First prepared 2026-12-12 against `dev` at `46688dd` (Phase 3.5). **Revised 2026-12-12** after a code inspection: corrections are listed in [§5](#5-corrections-to-the-first-version-of-this-brief). No code was changed.
 
@@ -14,7 +14,7 @@
 | ADR-007 (no reorder of major phases without a new record) | **Approved** | ARCHITECTURE_DECISIONS.md |
 | D-002 credential storage | **Approved / decided** | ARCHITECTURE_DECISIONS.md |
 | D-001 non-native tool calling | **Unresolved** (pending) | not touched here |
-| D-003 CLI agent boundary (read-only reviewer, Option A) | **Proposed**, not approved | ARCHITECTURE_DECISIONS.md |
+| D-003 CLI agent boundary (read-only reviewer, Option A) | **Approved** 2026-12-12 | [ADR-031](ADR-031-claude-code-reviewer-boundary.md) |
 | D-004 escalation permission granularity | Local tool approvals: **Approved** 2026-12-12 (one call). Escalation/transfer: **Proposed**, not approved | ARCHITECTURE_DECISIONS.md, ADR-022 |
 | D-005 roadmap alignment | **Approved** 2026-12-12: option A | ADR-023 |
 | Q0 order conflict | **Resolved** 2026-12-12: option A, roadmap order kept | ADR-023 |
@@ -27,7 +27,7 @@
 |---|---|---|
 | 4.1 Policy engine | Done 2026-12-12 ([ADR-022](ADR-022-policy-engine.md)) | — |
 | 6.0 Cloud egress gate | Not started | E1 – E9, D-004 (escalation part), 4.1; roadmap order (after 5.3) |
-| 6.1 Claude Code reviewer adapter | Not started; defined as Phase 6.1 by ADR-023 | D-003, A1 – A8, 6.0 |
+| 6.1 Claude Code reviewer adapter | Not started; defined as Phase 6.1 by ADR-023; D-003/A1 approved | A2 – A8, 6.0 |
 | 8.1 Reviewer role | Not started | 5.3, 7.1 (roadmap prerequisites, not started), D-003, R1 – R6, 6.1 |
 
 ## 1. Roadmap consistency (Q0 and D-005)

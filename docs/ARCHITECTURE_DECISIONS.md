@@ -19,7 +19,7 @@
 | [ADR-009](#adr-009-local-first-cost-efficient-model-strategy) | Local-first, cost-efficient model strategy | Accepted, 2026-12-01 |
 | [ADR-010](#adr-010-local-models-are-the-primary-development-engine) | Local models are the primary development engine | Accepted, 2026-12-01 |
 | [ADR-011](#adr-011-optional-premium-escalation-with-explicit-permission) | Optional premium escalation with explicit permission | Accepted, 2026-12-01 |
-| [ADR-012](#adr-012-official-claude-code-cli-integration) | Official Claude Code CLI integration | Accepted, 2026-12-01 (direction); placed in Phase 6.1 by ADR-023; boundary pending D-003 |
+| [ADR-012](#adr-012-official-claude-code-cli-integration) | Official Claude Code CLI integration | Accepted, 2026-12-01 (direction); placed in Phase 6.1 by ADR-023; boundary decided ([ADR-031](ADR-031-claude-code-reviewer-boundary.md), D-003) |
 | [ADR-013](#adr-013-no-credential-extraction-or-unofficial-authentication) | No credential extraction or unofficial authentication | Accepted, 2026-12-01 |
 | [ADR-014](#adr-014-no-automatic-paid-api-fallback) | No automatic Anthropic API (or other paid API) fallback | Accepted, 2026-12-01 |
 | [ADR-015](#adr-015-explicit-consent-for-external-data-transfer) | Explicit consent for external data transfer | Accepted, 2026-12-01 |
@@ -38,13 +38,14 @@
 | [ADR-028](ADR-028-task-execution-engine.md) | Task execution engine (one plan task, changeset correlation) | Implemented (Phase 5.2), 2026-12-12; automated tests on macOS; manual checks and Windows/Linux pending; 5.1 blocked by D-001 |
 | [ADR-029](ADR-029-deterministic-task-verification.md) | Deterministic task verification and completion gate | Implemented (Phase 5.3), 2026-12-12; automated tests on macOS; manual checks and Windows/Linux pending |
 | [ADR-030](ADR-030-cloud-egress-gate.md) | Cloud egress gate and provider conformance (Phase 6.0) | Implemented (Phase 6.0), 2026-12-12; automated tests on macOS; manual checks and Windows/Linux pending |
+| [ADR-031](ADR-031-claude-code-reviewer-boundary.md) | Claude Code reviewer boundary (resolves D-003) | Accepted, 2026-12-12; not implemented (Phase 6.1) |
 | [D-001](#d-001-non-native-tool-calling-models) | Non-native tool-calling models | **PENDING USER APPROVAL** |
 | [D-002](#d-002-credential-storage) | Credential storage | **Decided** 2026-12-11: OS credential store first, `CODER_AI_<PROVIDER>_API_KEY` as fallback only when no key is stored. Verified on the real macOS Keychain; Windows and Linux pending |
-| [D-003](#d-003-tool-and-data-boundary-for-official-cli-agents) | Tool and data boundary for official CLI agents such as Claude Code | **PROPOSED RESOLUTION** (read-only reviewer); pending final approval |
+| [D-003](#d-003-tool-and-data-boundary-for-official-cli-agents) | Tool and data boundary for official CLI agents such as Claude Code | **Decided** 2026-12-12: read-only reviewer; Phase 6.1 Option A ([ADR-031](ADR-031-claude-code-reviewer-boundary.md)) |
 | [D-004](#d-004-granularity-of-escalation-permission) | Granularity of escalation permission | Local tool approvals: **Decided** 2026-12-12, one call ([ADR-022](ADR-022-policy-engine.md) P9). Premium escalation and external transfer: **PROPOSED RESOLUTION** (separate approval per escalation); pending final approval |
 | [D-005](#d-005-roadmap-alignment-with-the-cost-aware-priority-sequence) | Roadmap alignment with the cost-aware priority sequence | **Decided** 2026-12-12: option A ([ADR-023](#adr-023-roadmap-placement-of-the-claude-code-cli-adapter)); roadmap order unchanged |
 
-ADR-009 to ADR-017 were approved by the project owner in the product-direction alignment of 2026-12-01. None of them is implemented yet. They refine ADR-001, ADR-002 and ADR-008 and do not supersede any earlier decision. Where the new direction conflicts with an existing decision or with the roadmap order, the conflict is recorded as a pending decision (D-003 to D-005) instead of being resolved here. On 2026-12-01 the owner also stated proposed resolutions for D-003 and D-004; they are recorded below and remain unapproved until the owner formally approves them.
+ADR-009 to ADR-017 were approved by the project owner in the product-direction alignment of 2026-12-01. None of them is implemented yet. They refine ADR-001, ADR-002 and ADR-008 and do not supersede any earlier decision. Where the new direction conflicts with an existing decision or with the roadmap order, the conflict is recorded as a pending decision (D-003 to D-005) instead of being resolved here. On 2026-12-01 the owner stated proposed resolutions for D-003 and D-004; **D-003 was formally approved on 2026-12-12** ([ADR-031](ADR-031-claude-code-reviewer-boundary.md)). **D-004's escalation/transfer resolution remains unapproved** until the owner formally approves it.
 
 ## Accepted decisions
 
@@ -120,14 +121,14 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
 
 ### ADR-012: Official Claude Code CLI integration
 
-- **Status:** Accepted as direction, 2026-12-01. Not implemented. Its roadmap placement is Phase 6.1 ([ADR-023](#adr-023-roadmap-placement-of-the-claude-code-cli-adapter), 2026-12-12); its tool and data boundary is pending D-003.
+- **Status:** Accepted as direction, 2026-12-01. Not implemented. Its roadmap placement is Phase 6.1 ([ADR-023](#adr-023-roadmap-placement-of-the-claude-code-cli-adapter), 2026-12-12); its tool and data boundary is decided ([D-003](#d-003-tool-and-data-boundary-for-official-cli-agents), [ADR-031](ADR-031-claude-code-reviewer-boundary.md), 2026-12-12).
 - **Context:** Users may already have a Claude subscription and the official Claude Code terminal application. Using it through its official CLI avoids any handling of Claude credentials by CODER AI.
 - **Decision:**
   - CODER AI supports an **official CLI adapter** category alongside model/API adapters. The first planned CLI adapter is Claude Code.
   - CODER AI detects whether the official `claude` executable is installed and launches it as a subprocess, using its documented non-interactive mode (`claude -p`) where appropriate.
   - The user logs in through Claude Code's own official flow. CODER AI reuses the existing login only by launching the official CLI normally.
   - Invocation uses argument arrays (never a shell), an explicit working directory, timeouts, output limits and only officially documented permission controls, set as restrictively as the task allows.
-  - The initial integration is a **read-only reviewer only** (D-003, proposed resolution). Claude Code must never silently modify the working project.
+  - The initial integration is a **read-only reviewer only** ([D-003](#d-003-tool-and-data-boundary-for-official-cli-agents), [ADR-031](ADR-031-claude-code-reviewer-boundary.md)). Claude Code must never silently modify the working project.
   - CODER AI owns the CLI integration; **Claude Code owns authentication and the subscription**.
   - Each user uses their own installation and account. CODER AI never shares credentials or proxies one user's subscription to others.
   - CODER AI cannot bypass, extend or reset subscription usage limits and does not promise that a given plan includes any particular CLI usage. The provider's current terms and documentation decide.
@@ -151,7 +152,7 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
 
 - **Status:** Accepted, 2026-12-01. Refines ADR-002. Today nothing is sent anywhere except to the configured Ollama host.
 - **Decision:** Project data (code, diffs, test output, context, conversation) is sent to an external provider, whether a cloud API or an official CLI tool that contacts its vendor, only with the user's explicit consent. The user can see what kind of data will be sent and to which provider. Sensitive content is redacted first. Local Only is the default.
-- **Consequences:** The cloud-egress gate (Phase 6.0) must cover CLI adapters as well as API adapters. How this applies to a CLI agent that can read files by itself is pending D-003.
+- **Consequences:** The cloud-egress gate (Phase 6.0) must cover CLI adapters as well as API adapters. Phase 6.1 uses prompt-only review ([ADR-031](ADR-031-claude-code-reviewer-boundary.md)); Claude does not self-read the project tree in the initial release.
 - **Egress gate (6.0):** non-local HTTP endpoints require per-transfer consent via [ADR-030](ADR-030-cloud-egress-gate.md). Remote Ollama Cloud models are still refused ([ADR-020](ADR-020-model-identity-registry-and-capability-profiles.md), F8).
 
 ### ADR-016: Independent verification and definition of done
@@ -247,7 +248,7 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
   - **Phase 8.1** stays a separate phase: the configurable reviewer role (ADR-008), which may bind the 6.1 adapter. It still depends on 5.3 and 7.1.
   - **Phase 6.0 depends on 4.1** as well as Phase 3: egress consent decisions come from the policy engine.
 - **Consequences:**
-  - The 6.1 adapter remains unbuilt until D-003 is approved and Phase 6.1 is reached in order.
+  - D-003 was approved 2026-12-12 ([ADR-031](ADR-031-claude-code-reviewer-boundary.md)); the 6.1 adapter remains unbuilt until implemented in Phase 6.1.
   - Starting Phase 6.0 or 6.1 before Phases 4.2 – 5.3 would be a reorder and needs a new decision record.
 
 ### ADR-024: Untrusted content is data, kept apart from instructions
@@ -345,10 +346,10 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
 
 ### D-003: Tool and data boundary for official CLI agents
 
-- **Status:** **PROPOSED RESOLUTION**, stated by the project owner on 2026-12-01; pending formal approval. **No Claude Code integration exists.** The adapter (ADR-012) stays unbuilt until this is approved and its phase arrives.
-- **Date approved:** (not approved)
+- **Status:** **DECIDED** 2026-12-12 by the project owner. Binding record: [ADR-031](ADR-031-claude-code-reviewer-boundary.md). **No Claude Code integration exists yet** (Phase 6.1 not implemented). This approval does not resolve D-004 escalation-consent.
+- **Date approved:** 2026-12-12
 - **Context:** Claude Code is itself an agent with its own tools (reading files, editing, running commands). Launched without restrictions, it would act **outside** CODER AI's central executor (ADR-003) and decide for itself which project files to read and send to its vendor. That would bypass CODER AI's approval system, its redaction and the cloud-egress gate that "no adapter can bypass" (ADR-002, ADR-015). Project-level Claude Code settings in an untrusted repository (hooks, MCP servers) are also untrusted input.
-- **Proposed resolution: Claude Code initially operates as a read-only reviewer, not as an autonomous project developer.** As policy, once approved:
+- **Approved policy: Claude Code initially operates as a read-only reviewer, not as an autonomous project developer.** The ten policy points:
   1. Claude Code is used only through the official installed CLI and its own official authentication (ADR-012).
   2. CODER AI never extracts or manipulates Claude authentication credentials (ADR-013).
   3. The initial review integration must not intentionally permit Claude Code to modify project files, execute arbitrary project commands, or bypass CODER AI's approval system.
@@ -358,17 +359,18 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
      - Neither `--permission-mode plan` nor any other single option is assumed to guarantee read-only behaviour without such tests.
   6. If the CLI cannot be reliably restricted to review-only behaviour, the integration stays **disabled**. The security boundary is never weakened to make it work.
   7. Any future write-capable Claude integration requires a separate architectural decision, its own threat model and explicit owner approval.
-  8. Local project context, secrets, environment variables and sensitive files are not transferred without informed consent (ADR-015, D-004). The CLI runs with a controlled environment.
+  8. Local project context, secrets, environment variables and sensitive files are not transferred without informed consent (ADR-015; per-transfer consent aligns with the proposed D-004 model—D-004 escalation wording is not approved by this decision). The CLI runs with a controlled environment.
   9. `--bare` is not used for subscription authentication.
   10. Anthropic API billing cannot start by accident. It is possible only if the owner explicitly configures and approves API billing as a separate provider option (ADR-014).
-- **How the boundary can be met (implementation options, to be confirmed by tests when the adapter is built):**
+- **Phase 6.1 implementation — approved: Option A (prompt-only reviewer).** CODER AI builds a redacted review packet (requirements, diff, selected excerpts, test evidence), shows the user what it contains, and passes it to `claude -p` with built-in tools disabled, project-level settings and MCP servers excluded, and a neutral temporary working directory outside the project. Every transfer passes the egress gate ([ADR-030](ADR-030-cloud-egress-gate.md)).
 
-| Option | Description | Advantages | Disadvantages |
-|---|---|---|---|
-| **A: Prompt-only reviewer** | CODER AI builds a redacted review packet (requirements, diff, selected excerpts, test evidence), shows the user what it contains, and passes it to `claude -p` with built-in tools disabled, project-level settings and MCP servers excluded, and a neutral working directory | All data leaving the machine passes CODER AI's consent and redaction; Claude Code has no tools that could change anything; fits ADR-002/003/015 unchanged | The reviewer sees only what CODER AI selects; large reviews need careful packet design |
-| **B: Read-only file access in an isolated worktree** | Claude Code may read files itself, with write and execution tools denied, inside a disposable worktree that excludes secrets | The reviewer can explore the code itself | Claude Code, not CODER AI, chooses what is read and sent, so consent must cover the whole worktree; read-only behaviour depends on CLI permission controls that must be proven by tests |
+- **Not approved:** Option B (CLI self-read worktree) for the initial release; write-capable Claude Code integration in Phase 6.1.
 
-- **Investigation recommendation:** Approve the proposed resolution. Implement Option A first, because it meets every rule above without relying on CLI permission modes. Consider Option B only after the egress gate (6.0) exists and tests prove the read-only controls. **Not yet formally approved by the project owner.**
+| Option | Status |
+|---|---|
+| **A: Prompt-only reviewer** | **Approved** for Phase 6.1 |
+| **B: Read-only file access in an isolated worktree** | **Not approved** for initial release; needs a new decision to adopt later |
+| **Write-capable CLI agent** | **Not approved**; separate ADR and threat model required |
 
 ### D-004: Granularity of escalation permission
 

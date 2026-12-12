@@ -57,7 +57,7 @@ Legend: **Implemented** = in code with tests · **Partial** = foundation exists,
 | Secure Git invocation (untrusted repository configuration) | Implemented (3.0, task 1) | `tools/safe_git.py`, tests in `tests/test_git_security.py`. See [Git trust boundary](#git-trust-boundary) |
 | Documented, reproducible test environment | Implemented (3.0, task 3) | README "Test environment" and `constraints.txt`; verified with Python 3.12 on macOS only (R-12) |
 | Cloud egress gate | Done (6.0, [ADR-030](ADR-030-cloud-egress-gate.md)); manual checks pending | `providers/egress_gate.py`, `providers/conformance.py`; non-local providers wrapped in `create_provider` |
-| Official CLI adapter: Claude Code (read-only reviewer) | Planned (6.1, [ADR-012](ARCHITECTURE_DECISIONS.md#adr-012-official-claude-code-cli-integration)); **blocked on D-003** | ADR-023 placement decided (D-005 option A). No adapter code yet |
+| Official CLI adapter: Claude Code (read-only reviewer) | Planned (6.1, [ADR-012](ARCHITECTURE_DECISIONS.md#adr-012-official-claude-code-cli-integration), [ADR-031](ADR-031-claude-code-reviewer-boundary.md)); **D-003 decided**; not implemented | ADR-023 placement (D-005 option A). Option A prompt-only reviewer. No adapter code yet |
 | Anthropic, OpenAI, Gemini API adapters | Planned (6.x) | Only when explicitly configured. No cloud code exists |
 | Cost-aware routing, escalation, usage reporting | Planned (7.x, [ADR-017](ARCHITECTURE_DECISIONS.md#adr-017-cost-aware-task-routing)) | |
 | Reviewer, supervisor, multi-task coordination | Planned (8.x) | |
@@ -377,7 +377,7 @@ Defined by [ADR-012](ARCHITECTURE_DECISIONS.md#adr-012-official-claude-code-cli-
 
 - **Detection:** CODER AI looks for the official `claude` executable and reports whether it is available. Login status is learned only from the CLI's own behaviour and output, never by reading its files or Keychain.
 - **Authentication boundary:** the user logs in with Claude Code's official flow. CODER AI launches the CLI normally so the existing login is used. CODER AI never sees a password, token or Keychain entry.
-- **Role:** initially a **read-only reviewer only**, never an autonomous developer of the project. This is the proposed resolution of [D-003](ARCHITECTURE_DECISIONS.md#d-003-tool-and-data-boundary-for-official-cli-agents), not yet formally approved and not implemented. The review integration must not intentionally let Claude Code modify project files, run arbitrary project commands or bypass CODER AI's approvals. A write-capable integration would need its own decision record, threat model and owner approval.
+- **Role:** a **read-only reviewer only**, never an autonomous developer of the project ([D-003](ARCHITECTURE_DECISIONS.md#d-003-tool-and-data-boundary-for-official-cli-agents), [ADR-031](ADR-031-claude-code-reviewer-boundary.md), approved 2026-12-12). Not implemented yet. The review integration must not intentionally let Claude Code modify project files, run arbitrary project commands or bypass CODER AI's approvals. A write-capable integration would need its own decision record, threat model and owner approval.
 - **Invocation:**
   - Non-interactive mode (`claude -p`), argument arrays, an explicit working directory, timeouts, output limits, no session persistence where available.
   - Only officially documented permission controls.
@@ -387,8 +387,8 @@ Defined by [ADR-012](ARCHITECTURE_DECISIONS.md#adr-012-official-claude-code-cli-
   - If review-only behaviour cannot be ensured reliably, the integration stays disabled.
 - **Environment:** a controlled environment that does not pass API-key variables (such as `ANTHROPIC_API_KEY`) unless the user explicitly configured API billing, so subscription use can never silently become API billing.
 - **Untrusted project configuration:** project-level Claude Code settings, hooks and MCP server definitions in the repository are not loaded for CODER AI's calls.
-- **Tool and data boundary:**
-  - The recommended first implementation is a prompt-only reviewer: built-in tools disabled, with CODER AI building a redacted review packet that the user sees and approves.
+- **Tool and data boundary (approved Option A):**
+  - Prompt-only reviewer: built-in tools disabled, neutral temp working directory, with CODER AI building a redacted review packet that the user sees and approves through the egress gate.
   - Project context, secrets, environment variables and sensitive files are never transferred without informed consent.
 - **Limits:** subscription usage limits belong to the provider. When the CLI reports a limit or is unavailable, the router marks it unavailable and continues locally. There is no automatic API fallback.
 - **Distribution:** no shared credentials, and no proxying of one user's subscription to other users.
