@@ -32,11 +32,13 @@ from coder_ai.context.memory import new_session_id
 from coder_ai.context.schema import BuiltContext
 from coder_ai.providers.base import GenerationOptions, ProviderError
 from coder_ai.providers.registry import as_provider
+from coder_ai.untrusted import neutralize
 
 PLAN_SYSTEM_PROMPT = (
     "You are the planning component of CODER AI, a local coding assistant. Write a development "
     "plan only. You cannot open files, run commands or change anything, and nothing you write "
-    "is executed. Use only the project context below; never claim you inspected a file, and "
+    "is executed. Use only the project context in the data message; never claim you "
+    "inspected a file, and "
     "never invent files, functions or dependencies. Reply with one JSON object and nothing else.\n"
     "Fields: summary (one sentence); goal; expected_outcome; scope (what is in and out); "
     "requirements (what the user asked for); constraints (limits to respect); assumptions "
@@ -119,10 +121,12 @@ def ask_model(context: ContextManager, provider: Any, model: str, message: str, 
             return PlannerReply(proposal, built, attempt, tuple(rejected))
         except ModelOutputError as error:
             rejected.append(str(error))
-        note = (f"\n\nYour previous reply was rejected: {clean_text(rejected[-1], 300)}. Reply "
-                "again with valid JSON, at most 5 tasks and shorter text.")
-        messages = [{**built.messages[0], "content": built.messages[0]["content"] + note},
-                    *built.messages[1:]]
+        # The reason may quote the model's own output, so it never enters the system message
+        # (Phase 4.2); it follows the request as a note from CODER AI.
+        note = (f"Your previous reply was rejected: "
+                f"{neutralize(clean_text(rejected[-1], 300))}. Reply again to the request above "
+                "with valid JSON, at most 5 tasks and shorter text.")
+        messages = [*built.messages, {"role": "user", "content": note}]
     raise PlanningError(f"The model did not return a usable plan after {MAX_ATTEMPTS} attempts "
                         f"({rejected[-1]}). Your request is kept; retry, or rephrase it.")
 

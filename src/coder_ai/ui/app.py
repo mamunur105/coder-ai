@@ -65,7 +65,6 @@ from coder_ai.ui.approval import ApprovalScreen, ConfirmScreen
 RESULT_PREVIEW_CHARS = 300
 # Share of the context window kept free for tool results during a tool turn.
 TOOL_RESULT_RESERVE = 0.25
-TOOL_CONTEXT_HEADER = "Project context gathered read-only by CODER AI:"
 COMMAND_HELP = (
     ("/project", "show what CODER AI knows about this project"),
     ("/refresh", "rescan the project now (only changed files are re-read)"),
@@ -1004,14 +1003,16 @@ class CoderApp(App):
             definitions = json.dumps(self.provider.tool_definitions(self.tools.registry.specs()))
             try:
                 built = self.context.prepare(
-                    prompt, self.provider, self.provider.model, base_system=TOOL_CONTEXT_HEADER,
+                    prompt, self.provider, self.provider.model, base_system="",
                     reserved_tokens=estimate_tokens(TOOL_SYSTEM_PROMPT + definitions),
                     reserved_fraction=TOOL_RESULT_RESERVE)
             except ContextOverflow as error:
                 self.call_from_thread(self._turn_finished, TurnOutcome(error=str(error)))
                 self.call_from_thread(self._note, str(error), "bold red")
                 return
-            context_text, history = built.system_text, built.history
+            # Project context goes in a separate data message (Phase 4.2); the tool
+            # session's own system prompt is the only system message.
+            context_text, history = built.context_text, built.history
         state = TurnState(self.tools.limits)
         self._turn = state
         outcome = session.run_turn(prompt, self._post_event, state, context_text, history)

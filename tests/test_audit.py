@@ -138,8 +138,10 @@ class EventValidationTests(unittest.TestCase):
                 case()
 
     def test_reserved_future_namespaces_are_not_implemented(self) -> None:
-        """policy.* and egress.* are reserved for later phases, not in the catalogue."""
-        self.assertFalse([name for name in CATALOGUE if name.split(".")[0] in ("policy", "egress")])
+        """egress.* is reserved for Phase 6.0; policy.* holds only the Phase 4.1 events."""
+        self.assertFalse([name for name in CATALOGUE if name.split(".")[0] == "egress"])
+        self.assertEqual(sorted(name for name in CATALOGUE if name.startswith("policy.")),
+                         ["policy.allowed", "policy.decided"])
 
     def test_metadata_size_is_limited(self) -> None:
         """Metadata larger than 2 KB is rejected."""

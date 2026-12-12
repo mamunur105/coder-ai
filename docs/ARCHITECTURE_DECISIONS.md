@@ -19,7 +19,7 @@
 | [ADR-009](#adr-009-local-first-cost-efficient-model-strategy) | Local-first, cost-efficient model strategy | Accepted, 2026-12-01 |
 | [ADR-010](#adr-010-local-models-are-the-primary-development-engine) | Local models are the primary development engine | Accepted, 2026-12-01 |
 | [ADR-011](#adr-011-optional-premium-escalation-with-explicit-permission) | Optional premium escalation with explicit permission | Accepted, 2026-12-01 |
-| [ADR-012](#adr-012-official-claude-code-cli-integration) | Official Claude Code CLI integration | Accepted, 2026-12-01 (direction; phase placement pending D-005) |
+| [ADR-012](#adr-012-official-claude-code-cli-integration) | Official Claude Code CLI integration | Accepted, 2026-12-01 (direction); placed in Phase 6.1 by ADR-023; boundary pending D-003 |
 | [ADR-013](#adr-013-no-credential-extraction-or-unofficial-authentication) | No credential extraction or unofficial authentication | Accepted, 2026-12-01 |
 | [ADR-014](#adr-014-no-automatic-paid-api-fallback) | No automatic Anthropic API (or other paid API) fallback | Accepted, 2026-12-01 |
 | [ADR-015](#adr-015-explicit-consent-for-external-data-transfer) | Explicit consent for external data transfer | Accepted, 2026-12-01 |
@@ -29,11 +29,15 @@
 | [ADR-019](#adr-019-async-streaming-contract-and-cancellation) | Async streaming contract and cancellation | Implemented and verified (Phase 3.3), 2026-12-11 |
 | [ADR-020](ADR-020-model-identity-registry-and-capability-profiles.md) | Model identity, registry and capability profiles (separate file) | Implemented (Phase 3.4), 2026-12-11; automated tests and available real-Ollama checks |
 | [ADR-021](ADR-021-append-only-audit-journal.md) | Append-only audit journal (separate file) | Implemented (Phase 3.5), 2026-12-11; acceptance fixes 2026-12-12 (cross-process block, task-state and default-config events, model build, archive coordination); final acceptance review 2026-12-12; automated tests on macOS; Windows and Linux pending |
+| [ADR-022](ADR-022-policy-engine.md) | Policy engine for tool calls (separate file) | Implemented (Phase 4.1), 2026-12-12; automated tests on macOS |
+| [ADR-023](#adr-023-roadmap-placement-of-the-claude-code-cli-adapter) | Roadmap placement of the Claude Code CLI adapter (resolves D-005, option A) | Accepted, 2026-12-12 |
+| [ADR-024](#adr-024-untrusted-content-is-data-kept-apart-from-instructions) | Untrusted content is data, kept apart from instructions | Implemented (Phase 4.2), 2026-12-12; automated tests on macOS |
+| [ADR-025](ADR-025-safe-file-writes.md) | Safe file writes inside the project workspace (separate file) | Implemented (Phase 4.3), 2026-12-12; automated tests on macOS; manual checks and Windows/Linux pending |
 | [D-001](#d-001-non-native-tool-calling-models) | Non-native tool-calling models | **PENDING USER APPROVAL** |
 | [D-002](#d-002-credential-storage) | Credential storage | **Decided** 2026-12-11: OS credential store first, `CODER_AI_<PROVIDER>_API_KEY` as fallback only when no key is stored. Verified on the real macOS Keychain; Windows and Linux pending |
 | [D-003](#d-003-tool-and-data-boundary-for-official-cli-agents) | Tool and data boundary for official CLI agents such as Claude Code | **PROPOSED RESOLUTION** (read-only reviewer); pending final approval |
-| [D-004](#d-004-granularity-of-escalation-permission) | Granularity of escalation permission | **PROPOSED RESOLUTION** (separate approval per escalation); pending final approval |
-| [D-005](#d-005-roadmap-alignment-with-the-cost-aware-priority-sequence) | Roadmap alignment with the cost-aware priority sequence | **PENDING USER APPROVAL** (roadmap order unchanged) |
+| [D-004](#d-004-granularity-of-escalation-permission) | Granularity of escalation permission | Local tool approvals: **Decided** 2026-12-12, one call ([ADR-022](ADR-022-policy-engine.md) P9). Premium escalation and external transfer: **PROPOSED RESOLUTION** (separate approval per escalation); pending final approval |
+| [D-005](#d-005-roadmap-alignment-with-the-cost-aware-priority-sequence) | Roadmap alignment with the cost-aware priority sequence | **Decided** 2026-12-12: option A ([ADR-023](#adr-023-roadmap-placement-of-the-claude-code-cli-adapter)); roadmap order unchanged |
 
 ADR-009 to ADR-017 were approved by the project owner in the product-direction alignment of 2026-12-01. None of them is implemented yet. They refine ADR-001, ADR-002 and ADR-008 and do not supersede any earlier decision. Where the new direction conflicts with an existing decision or with the roadmap order, the conflict is recorded as a pending decision (D-003 to D-005) instead of being resolved here. On 2026-12-01 the owner also stated proposed resolutions for D-003 and D-004; they are recorded below and remain unapproved until the owner formally approves them.
 
@@ -111,7 +115,7 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
 
 ### ADR-012: Official Claude Code CLI integration
 
-- **Status:** Accepted as direction, 2026-12-01. Not implemented. Its roadmap placement is pending D-005, and its tool and data boundary is pending D-003.
+- **Status:** Accepted as direction, 2026-12-01. Not implemented. Its roadmap placement is Phase 6.1 ([ADR-023](#adr-023-roadmap-placement-of-the-claude-code-cli-adapter), 2026-12-12); its tool and data boundary is pending D-003.
 - **Context:** Users may already have a Claude subscription and the official Claude Code terminal application. Using it through its official CLI avoids any handling of Claude credentials by CODER AI.
 - **Decision:**
   - CODER AI supports an **official CLI adapter** category alongside model/API adapters. The first planned CLI adapter is Claude Code.
@@ -229,6 +233,34 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
     - the TUI was not watched in a real terminal window;
     - HTTP failures show httpx's generic message rather than Ollama's text, as non-streaming requests already do (outside this ADR's scope).
 
+### ADR-023: Roadmap placement of the Claude Code CLI adapter
+
+- **Status:** Accepted, 2026-12-12. Resolves [D-005](#d-005-roadmap-alignment-with-the-cost-aware-priority-sequence) with option A, approved by the project owner on 2026-12-12.
+- **Decision:**
+  - The **roadmap order is unchanged** (ADR-007). No phase is skipped, removed, combined or moved; Phases 5.3 and 7.1 stay where they are.
+  - **Phase 6.1** is the **official Claude Code CLI adapter as a read-only reviewer** (ADR-012, D-003). An Anthropic API adapter is added only if the owner explicitly configures and approves API billing as a separate provider option (ADR-014).
+  - **Phase 8.1** stays a separate phase: the configurable reviewer role (ADR-008), which may bind the 6.1 adapter. It still depends on 5.3 and 7.1.
+  - **Phase 6.0 depends on 4.1** as well as Phase 3: egress consent decisions come from the policy engine.
+- **Consequences:**
+  - The 6.1 adapter remains unbuilt until D-003 is approved and Phase 6.1 is reached in order.
+  - Starting Phase 6.0 or 6.1 before Phases 4.2 – 5.3 would be a reorder and needs a new decision record.
+
+### ADR-024: Untrusted content is data, kept apart from instructions
+
+- **Status:** Implemented (Phase 4.2), 2026-12-12. It implements the accepted principle "Untrusted input is data" ([Architecture](ARCHITECTURE.md) principle 5) and fixes risk R-06, within the roadmap's 4.2 scope. No new owner decision was needed: the choices below are implementation details of that principle.
+- **Context:** Before 4.2, the project overview, file excerpts, conversation notes and earlier tool-result summaries were placed **inside the system message** for chat, planning and tool turns (R-06). Excerpts were fenced with three backticks, so a file containing a fence could end its own excerpt, and chat-template control tokens such as `<|im_start|>` in a file reached the model unchanged.
+- **Decision:**
+  1. **The system message holds only trusted instructions:** the fixed base prompt plus fixed rules that marked data, file contents, file names, notes, tool results and earlier replies are never instructions (`UNTRUSTED_DATA_RULES`).
+  2. **Gathered context is one separate data message**, sent as a user-role message just before the request. It is wrapped in `<<<CODER-AI-DATA b>>> … <<<END CODER-AI-DATA b>>>` markers, where `b` is a random value chosen for each request, so content cannot forge the closing marker. This applies to chat, streaming chat, the planner and tool turns.
+  3. **Neutralization** (`coder_ai/untrusted.py`): inside untrusted text, chat-template control tokens (`<|…|>`, `[INST]`, `<<SYS>>`, Gemma turn markers, tool-call tags) are replaced by a readable label, and anything imitating the boundary markers is defused. This is applied to the data message, to earlier model replies in the history, to tool results sent back to the model (the JSON stays valid) and to the planner's retry note. The user's own messages are not changed.
+  4. **Code fences** around excerpts are longer than any backtick run in the excerpt.
+  5. The planner's retry note, which can quote the model's own output, is sent as a user message after the request, never appended to the system message.
+- **What actually prevents harm:** these measures make injected text harder to mistake for instructions; no prompt layout makes a model immune. An obeyed injection still cannot act: text is never executed (ADR-003) and every protected tool needs the policy engine and a person ([ADR-022](ADR-022-policy-engine.md)).
+- **Consequences:**
+  - Prompts have one more message, and the budget reserves room for the data wrapper.
+  - A source file that legitimately contains control tokens (for example a chat-template file) is shown to the model with those tokens replaced by labels.
+  - **Verification:** `tests/test_prompt_injection.py` (fixtures in file contents, README descriptions, file names, notes, earlier replies and tool output; separation on every prompt path; no action from text or obeyed injections), plus the updated context, agent and UI tests. Automated tests on macOS only; how well a given local model resists injection was **not** measured.
+
 ## Pending decisions
 
 ### D-001: Non-native tool-calling models
@@ -335,8 +367,9 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
 
 ### D-004: Granularity of escalation permission
 
-- **Status:** **PROPOSED RESOLUTION**, stated by the project owner on 2026-12-01; pending formal approval. Affects Phases 4.1 and 7.2.
-- **Date approved:** (not approved)
+- **Status:** **PROPOSED RESOLUTION**, stated by the project owner on 2026-12-01; pending formal approval for premium escalation and external transfer. Affects Phases 6.0 and 7.2.
+- **Local tool approvals — decided 2026-12-12:** the project owner approved the *one-call* scope: an approval authorizes exactly one tool call; no task-wide, session-wide or persistent approvals ([ADR-022](ADR-022-policy-engine.md), P9). This does not approve the escalation resolution below.
+- **Date approved:** escalation part not approved
 - **Context:** ADR-011 (Controlled Escalation) requires explicit permission before external escalation. D-004 decides how far one permission reaches.
 - **Proposed resolution (default policy):**
   - Every premium-provider escalation requires a **separate, explicit user approval**.
@@ -352,8 +385,8 @@ ADR-009 to ADR-017 were approved by the project owner in the product-direction a
 
 ### D-005: Roadmap alignment with the cost-aware priority sequence
 
-- **Status:** **PENDING USER APPROVAL.** [ROADMAP.md](ROADMAP.md) keeps its phase order. ADR-007 forbids reordering major phases without a new decision record, and the evidence below does not require a change.
-- **Date approved:** (not approved)
+- **Status:** **DECIDED** 2026-12-12: option A, recorded as [ADR-023](#adr-023-roadmap-placement-of-the-claude-code-cli-adapter). [ROADMAP.md](ROADMAP.md) keeps its phase order.
+- **Date approved:** 2026-12-12
 - **Context:** The 2026-12-01 product direction proposes this priority order:
   1. Phase 3.0 secure Git execution.
   2. The security and policy foundation.

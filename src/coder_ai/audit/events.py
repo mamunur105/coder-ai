@@ -42,6 +42,7 @@ class Category(str, Enum):
     CREDENTIAL = "credential"
     SECURITY = "security"
     AUDIT = "audit"
+    POLICY = "policy"
 
 
 class Importance(str, Enum):
@@ -63,6 +64,7 @@ class Outcome(str, Enum):
     CANCELLED = "cancelled"
     REFUSED = "refused"
     TIMED_OUT = "timed_out"
+    DEFERRED = "deferred"  # A policy passed the decision to a person (ADR-022).
 
 
 class Action(str, Enum):
@@ -146,6 +148,11 @@ TASK_STATES = frozenset({"pending", "ready", "in_progress", "blocked", "complete
                          "cancelled", "removed"})
 PLAN_STATES = frozenset({"draft", "approved", "rejected", "completed", "cancelled"})
 RECONCILED_RESULTS = frozenset({"unknown"})
+# Policy decisions and reasons (coder_ai.policy.engine; ADR-022). Kept equal by a test.
+POLICY_DECISIONS = frozenset({"ask", "deny"})
+POLICY_REASONS = frozenset({"read_only", "write_requires_approval", "command_requires_approval",
+                            "destructive_requires_confirmation", "no_approver",
+                            "egress_gate_unavailable", "unknown_permission", "policy_error"})
 
 
 @dataclass(frozen=True)
@@ -212,6 +219,16 @@ CATALOGUE: dict[str, EventSpec] = {spec.type: spec for spec in (
           {"status": str, "truncated": bool, "permission": str}, {ResourceKind.TOOL}),
     _spec("tool.turn_stopped", Category.TOOL, Importance.NORMAL, (Action.STOP,),
           {O.CANCELLED, O.REFUSED}, {"reason": STOP_REASONS}),
+    _spec("tool.protected_run", Category.TOOL, Importance.CRITICAL, (Action.RUN,),
+          {O.REQUESTED, O.SUCCEEDED, O.FAILED, O.TIMED_OUT, O.CANCELLED},
+          {"permission": str, "destructive": bool}, {ResourceKind.TOOL}),
+    _spec("policy.allowed", Category.POLICY, Importance.NORMAL, (Action.DECIDE,),
+          {O.ALLOWED}, {"reason": POLICY_REASONS, "permission": str, "policy_version": int},
+          {ResourceKind.TOOL}),
+    _spec("policy.decided", Category.POLICY, Importance.CRITICAL, (Action.DECIDE,),
+          {O.DEFERRED, O.DENIED},
+          {"decision": POLICY_DECISIONS, "reason": POLICY_REASONS, "permission": str,
+           "destructive": bool, "policy_version": int}, {ResourceKind.TOOL}),
     _spec("approval.requested", Category.APPROVAL, Importance.NORMAL, (Action.REQUEST,),
           {O.REQUESTED}, {"permission": str, "destructive": bool}, {ResourceKind.TOOL}),
     _spec("approval.decided", Category.APPROVAL, Importance.CRITICAL, (Action.DECIDE,),

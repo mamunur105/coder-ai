@@ -391,10 +391,11 @@ class OrchestratorTests(AgentTestCase):
         self.assertIsNone(plan.approved_revision)
         request = client.requests[0]
         system = request["messages"][0]["content"]
+        data = request["messages"][-2]["content"]
         self.assertTrue(system.startswith(PLAN_SYSTEM_PROMPT))
-        self.assertIn("Flask (found in pyproject.toml)", system)
-        self.assertIn("Use the csv module", system)
-        self.assertIn("def render_invoice", system)
+        for fact in ("Flask (found in pyproject.toml)", "Use the csv module", "def render_invoice"):
+            self.assertIn(fact, data)
+            self.assertNotIn(fact, system)  # Project content is data, not instructions (4.2).
         self.assertEqual(request["format"], PLAN_JSON_SCHEMA)
         self.assertIsNone(request["tools"])
         self.assertEqual(request["options"], {"temperature": 0, "num_predict": output_tokens(4096)})
@@ -411,7 +412,10 @@ class OrchestratorTests(AgentTestCase):
         client = PlanningOllama(["{not json", two_tasks()])
         plan = plans.create("add export", client, MODEL)
         self.assertIsNone(plan.planning_error)
-        self.assertIn("previous reply was rejected", client.requests[1]["messages"][0]["content"])
+        retry = client.requests[1]["messages"]
+        self.assertIn("previous reply was rejected", retry[-1]["content"])
+        self.assertEqual(retry[-1]["role"], "user")
+        self.assertNotIn("previous reply was rejected", retry[0]["content"])
         cyclic = model_reply([model_task(1, ["T2"]), model_task(2, ["T1"])])
         plan = plans.create("add export again", PlanningOllama([cyclic, "{"]), MODEL)
         self.assertIn("did not return a usable plan", plan.planning_error)

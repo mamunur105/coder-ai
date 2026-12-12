@@ -515,8 +515,8 @@ class CacheInvalidationTests(ProjectTestCase):
         os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 10**9))
         with mock.patch.object(manager, "ensure_fresh"):
             built = manager.prepare("explain total in calc.py", FakeOllama(), "test-model:1b")
-        self.assertIn("return 2  # updated", built.system_text)
-        self.assertIn("changed since the last scan", built.system_text)
+        self.assertIn("return 2  # updated", built.context_text)
+        self.assertIn("changed since the last scan", built.context_text)
         self.assertEqual(manager.freshness(), "files changed since the last scan")
         self.assertIsNotNone(manager.ensure_fresh())
         self.assertEqual(manager.last_changes.modified, ["calc.py"])
@@ -529,7 +529,7 @@ class CacheInvalidationTests(ProjectTestCase):
         (self.root / "gone.py").unlink()
         with mock.patch.object(manager, "ensure_fresh"):
             built = manager.prepare("what does vanish do in gone.py", FakeOllama(), "m")
-        self.assertNotIn("def vanish", built.system_text)
+        self.assertNotIn("def vanish", built.context_text)
         self.assertEqual(built.files, [])
 
 
@@ -812,11 +812,13 @@ class BuilderTests(unittest.TestCase):
         built = build_context("What next?", window(), memory_text="Active task: export",
                               turns=self.turns(2), overview="Project type: Python")
         roles = [message["role"] for message in built.messages]
-        self.assertEqual(roles, ["system", USER, ASSISTANT, USER])
+        self.assertEqual(roles, ["system", USER, ASSISTANT, USER, USER])
         self.assertEqual(built.messages[-1]["content"], "What next?")
+        self.assertEqual(built.messages[-2]["content"], built.context_text)
         self.assertTrue(built.system_text.startswith(CHAT_SYSTEM_PROMPT))
-        self.assertIn("## Conversation memory\nActive task: export", built.system_text)
-        self.assertIn("## Project overview", built.system_text)
+        self.assertIn("## Conversation memory\nActive task: export", built.context_text)
+        self.assertIn("## Project overview", built.context_text)
+        self.assertNotIn("Active task", built.system_text)  # Data never enters the system (4.2).
         self.assertEqual(built.omitted, [])
 
     def test_budget_is_enforced_and_lower_priorities_drop_first(self) -> None:
@@ -826,7 +828,7 @@ class BuilderTests(unittest.TestCase):
                               turns=self.turns(40, 300), overview="o" * 3000, excerpts=excerpts)
         self.assertLessEqual(built.estimated_tokens, 2048 - 512)
         self.assertEqual(built.messages[-1]["content"], "Request stays")
-        self.assertIn("Active task: keep me", built.system_text)
+        self.assertIn("Active task: keep me", built.context_text)
         self.assertIn("turn 39", built.history[-1]["content"])
         self.assertTrue(any("older message" in item for item in built.omitted))
         self.assertTrue(any(item.startswith(("file f", "part of f")) for item in built.omitted))
@@ -842,7 +844,7 @@ class BuilderTests(unittest.TestCase):
         overview = "o" * 9000
         free = build_context("hi", window(), overview=overview)
         reserved = build_context("hi", window(), overview=overview, reserved_tokens=1500)
-        self.assertLess(len(reserved.system_text), len(free.system_text))
+        self.assertLess(len(reserved.context_text), len(free.context_text))
         self.assertLessEqual(reserved.estimated_tokens, 4096 - 1024)
 
     def test_overview_marks_inferred_facts(self) -> None:
@@ -877,11 +879,11 @@ class ManagerPromptTests(ProjectTestCase):
         manager.add_note("decisions", "CSV format")
         client = FakeOllama(runtime=8192)
         built = manager.prepare("How does export_orders work?", client, client.model)
-        self.assertIn("Flask (found in pyproject.toml)", built.system_text)
-        self.assertIn("1| def export_orders():", built.system_text)
+        self.assertIn("Flask (found in pyproject.toml)", built.context_text)
+        self.assertIn("1| def export_orders():", built.context_text)
         self.assertIn("Active task (from your first message): We are building an order export",
-                      built.system_text)
-        self.assertIn("- CSV format", built.system_text)
+                      built.context_text)
+        self.assertIn("- CSV format", built.context_text)
         self.assertEqual(built.history[0]["content"], "We are building an order export")
         self.assertEqual((built.window_tokens, built.window_source), (8192, WINDOW_RUNTIME))
         self.assertEqual(built.files, ["shop/orders.py"])

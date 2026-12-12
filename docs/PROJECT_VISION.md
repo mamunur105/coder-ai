@@ -14,7 +14,7 @@ When a task is beyond what the local models can do, needs advanced reasoning or 
 
 The platform must stay fully usable **without any premium subscription**. Its primary objective is to reduce AI development costs while keeping software quality, security, reliability and user control.
 
-**Current reality (2026-12-10):** CODER AI is **pre-alpha** (`0.1.0.dev0`). Today it is a local-first coding terminal for Ollama, with read-only project tools, a hardened read-only Git status, project context and memory, and planning plus task tracking. It does **not** yet execute tasks, edit files, run commands on your behalf (it starts only fixed commands, such as `git status`, hardware probes and clipboard helpers), route between models or talk to any premium or cloud provider. Everything below that goes beyond this is a goal, not a feature. See [Architecture: implementation status](ARCHITECTURE.md#implementation-status).
+**Current reality (2026-12-12):** CODER AI is **pre-alpha** (`0.1.0.dev0`). Today it is a local-first coding terminal for Ollama, with read-only project tools, approved file create/replace/edit inside the project, a hardened read-only Git status, project context and memory, and planning plus task tracking. It does **not** yet execute plan tasks, delete files, roll back a write, run commands of the model's choosing (it starts only fixed commands, such as `git status`, hardware probes and clipboard helpers), route between models or talk to any premium or cloud provider. Everything below that goes beyond this is a goal, not a feature. See [Architecture: implementation status](ARCHITECTURE.md#implementation-status).
 
 ## Target users
 

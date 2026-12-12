@@ -25,7 +25,7 @@ Before Phase 3.5 CODER AI kept no record of what it did: the log folder was crea
 
 ### Scope
 
-Only features that already exist are audited. Future work (agent execution, policy, egress, reviewers) is not. The task states you set on a plan exist already and are audited (`task.state_changed`). The categories `policy.*` and `egress.*` are **reserved** for phases 4.1 and 6.0; no such events exist.
+Only features that already exist are audited. Future work (agent execution, policy, egress, reviewers) is not. The task states you set on a plan exist already and are audited (`task.state_changed`). The category `egress.*` is **reserved** for Phase 6.0; no such events exist. Phase 4.1 added the `policy.*` events and `tool.protected_run` ([ADR-022](ADR-022-policy-engine.md)).
 
 ## Storage and format
 
@@ -58,6 +58,9 @@ Every event is an allowlisted record, validated when it is created and again whe
 | `tool.turn_stopped` | normal | Tool session: cancelled or limit reached | `reason` |
 | `approval.requested` | normal | Executor, before asking | `permission`, `destructive` |
 | `approval.decided` | critical | Executor, before an approved tool runs | `permission` |
+| `policy.allowed` | normal | Executor, policy engine allowed a read-only tool (4.1, ADR-022) | `reason`, `permission`, `policy_version` |
+| `policy.decided` | critical | Executor, policy engine asked a person (`deferred`, stored with `require()`) or denied (`denied`) (4.1) | `decision`, `reason`, `permission`, `destructive`, `policy_version` |
+| `tool.protected_run` | critical | Executor, intent before an approved protected tool runs, then its outcome (4.1) | `permission`, `destructive` |
 | `plan.created` | normal | Planner | `tasks` |
 | `plan.decided` | critical | Plan approve/reject, before it is saved | `revision` |
 | `task.state_changed` | normal | `plan task start/done/fail/block/unblock/pause/reopen/cancel` and removing a draft task, after the plan is saved | `task` (ID such as `T1`), `action`, `from_status`, `to_status`, `plan_status`, `saved` (never titles, notes or reasons) |
@@ -209,4 +212,4 @@ About 0.8 ms per event on the development Mac (Apple Silicon, SSD) with `synchro
 - Every existing model request, tool call, approval, plan decision, deletion, configuration and credential change, security refusal and Git inspection leaves a trace, without content.
 - Protected actions (critical events) now depend on the journal being writable: a full disk or locked journal stops them with a clear message instead of running unrecorded.
 - Tests never touch the real journal: every test module imports `tests/audit_isolation.py`, which points the journal at a temporary folder.
-- Phase 4.1 (policy) and 6.0 (egress) will add `policy.*` and `egress.*` events to the catalogue.
+- Phase 4.1 added `policy.*` and `tool.protected_run` ([ADR-022](ADR-022-policy-engine.md)); the outcome value `deferred` was added for Ask decisions. Phase 6.0 (egress) will add `egress.*`.

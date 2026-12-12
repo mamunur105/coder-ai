@@ -84,6 +84,10 @@ class ParamSpec:
 
 ToolHandler = Callable[[dict[str, Any]], Any]
 Describer = Callable[[dict[str, Any]], "tuple[str, str, str]"]
+# Called after schema validation and only for an Ask decision, before the approval is
+# bound to the arguments. It may add trusted facts (such as the file's current hash) and
+# must raise ToolError, without writing, when the call cannot be performed.
+Preparer = Callable[[dict[str, Any]], None]
 
 
 @dataclass(frozen=True)
@@ -99,6 +103,7 @@ class ToolSpec:
     timeout_seconds: float = 10.0
     max_output_chars: int = 20_000
     describe: Describer | None = field(default=None, compare=False)
+    prepare: Preparer | None = field(default=None, compare=False)
 
     def check_definition(self) -> None:
         """Reject malformed tool definitions before registration."""

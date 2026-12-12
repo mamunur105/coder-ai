@@ -11,12 +11,21 @@ from coder_ai.context.limits import (
     ContextWindow,
     estimate_tokens,
 )
-from coder_ai.context.memory import Session, Turn
+from coder_ai.context.memory import USER, Session, Turn
 from coder_ai.context.schema import SOURCE, BuiltContext, Excerpt, ProjectProfile
+from coder_ai.untrusted import (
+    UNTRUSTED_DATA_RULES,
+    WRAPPER_TEXT,
+    data_message,
+    fence,
+    neutralize,
+    new_boundary,
+)
 
 CHAT_SYSTEM_PROMPT = (
-    "You are CODER AI, a local coding assistant running through Ollama. CODER AI gathered the "
-    "project context below read-only from the user's project folder. In this conversation you "
+    "You are CODER AI, a local coding assistant running through Ollama. CODER AI gathers "
+    "project context read-only from the user's project folder and sends it as a separate data "
+    "message before the user's request. In this conversation you "
     "cannot open files or run commands: rely on the context given, and say plainly when "
     "something you would need is not shown. Never invent files, functions or dependencies. "
     "Facts marked 'inferred' are guesses from file names and counts, not confirmed."
@@ -111,8 +120,8 @@ def format_overview(profile: ProjectProfile | None, index: ProjectIndex | None) 
 
 
 def format_excerpt(excerpt: Excerpt) -> str:
-    """Return one excerpt as a fenced block."""
-    return f"### {excerpt.heading()}\n```\n{excerpt.text}\n```"
+    """Return one excerpt as a fenced block that the file's own text cannot close."""
+    return f"### {excerpt.heading()}\n{fence(excerpt.text)}"
 
 
 def build_context(
@@ -133,10 +142,19 @@ def build_context(
     Priority: the request itself, then the task and notes, recent conversation, the
     project overview, relevant file excerpts and finally earlier tool results. The
     request is never dropped: if it cannot fit, ContextOverflow is raised.
+
+    The system message holds only base_system and the untrusted-data rules. Everything
+    gathered (notes, overview, excerpts, tool results) is untrusted data: it goes into one
+    separate data message just before the request, between per-request boundary markers
+    (coder_ai/untrusted.py). Earlier model replies are neutralized too. An empty base_system
+    (the tool path, which has its own system prompt) gives an empty system text.
     """
+    system_text = f"{base_system}\n\n{UNTRUSTED_DATA_RULES}" if base_system else ""
+    boundary = new_boundary()
     response = min(response_tokens, window.tokens // 4)
     budget = window.tokens - response - reserved_tokens
-    fixed = estimate_tokens(base_system) + MESSAGE_OVERHEAD_TOKENS
+    fixed = (estimate_tokens(system_text) + MESSAGE_OVERHEAD_TOKENS
+             + estimate_tokens(WRAPPER_TEXT) + MESSAGE_OVERHEAD_TOKENS)
     request_cost = estimate_tokens(request) + MESSAGE_OVERHEAD_TOKENS
     if fixed + request_cost > budget:
         raise ContextOverflow(request_cost, max(0, budget - fixed))
@@ -167,16 +185,17 @@ def build_context(
     turn_room = int(left * 0.5)
     kept = 0
     for turn in reversed(turns):
-        cost = estimate_tokens(turn.content) + MESSAGE_OVERHEAD_TOKENS
+        content = turn.content if turn.role == USER else neutralize(turn.content)
+        cost = estimate_tokens(content) + MESSAGE_OVERHEAD_TOKENS
         if cost > turn_room:
             if not history:
-                fitted, _ = _fit(turn.content, turn_room - MESSAGE_OVERHEAD_TOKENS)
+                fitted, _ = _fit(content, turn_room - MESSAGE_OVERHEAD_TOKENS)
                 if fitted is not None:
                     history.insert(0, {"role": turn.role, "content": fitted})
                     turn_room -= estimate_tokens(fitted) + MESSAGE_OVERHEAD_TOKENS
                     kept += 1
             break
-        history.insert(0, {"role": turn.role, "content": turn.content})
+        history.insert(0, {"role": turn.role, "content": content})
         turn_room -= cost
         kept += 1
     if kept:
@@ -211,32 +230,35 @@ def build_context(
     tail = len(sections)
 
     def compose() -> tuple[str, int]:
-        """Return the system text and the estimated total for the current pieces."""
+        """Return the data message and the estimated total for the current pieces."""
         parts = sections[:tail] + ([excerpt_heading + "\n\n".join(blocks)] if blocks else []) \
             + sections[tail:]
-        text = base_system + ("\n\n" + "\n\n".join(parts) if parts else "")
-        total = (estimate_tokens(text) + MESSAGE_OVERHEAD_TOKENS + request_cost
+        text = data_message(parts, boundary)
+        total = (estimate_tokens(system_text) + MESSAGE_OVERHEAD_TOKENS + request_cost
+                 + (estimate_tokens(text) + MESSAGE_OVERHEAD_TOKENS if text else 0)
                  + sum(estimate_tokens(item["content"]) + MESSAGE_OVERHEAD_TOKENS for item in history))
         return text, total
 
     add_section("Earlier tool results", tool_results, 1.0, "tool results")
-    system_text, used = compose()
+    context_text, used = compose()
     # Estimates of the parts can round differently from the whole: never exceed the budget.
     while used > budget and blocks:
         blocks.pop()
         omitted.append(f"file {files.pop()}")
-        system_text, used = compose()
+        context_text, used = compose()
     while used > budget and len(sections) > tail:
         sections.pop()
         omitted.append("tool results")
         included[:] = [item for item in included if not item.startswith("tool results")]
-        system_text, used = compose()
+        context_text, used = compose()
     if files:
         included.append("files: " + ", ".join(files))
     messages = [{"role": "system", "content": system_text}, *history,
+                *([{"role": "user", "content": context_text}] if context_text else []),
                 {"role": "user", "content": request}]
     used += reserved_tokens
-    return BuiltContext(messages=messages, system_text=system_text, history=history,
+    return BuiltContext(messages=messages, system_text=system_text, context_text=context_text,
+                        history=history,
                         estimated_tokens=used, budget_tokens=budget + reserved_tokens,
                         window_tokens=window.tokens, window_source=window.source,
                         included=included, omitted=omitted, files=files)

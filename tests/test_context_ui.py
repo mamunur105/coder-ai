@@ -84,11 +84,13 @@ class ContextChatTests(ContextUITestCase):
             status = str(app.query_one("#context-status").render())
         first, second = app.provider.client.requests
         self.assertEqual(first[0]["role"], "system")
-        self.assertIn("Flask (found in pyproject.toml)", first[0]["content"])
-        self.assertIn("1| def render_invoice(order):", first[0]["content"])
+        self.assertNotIn("Flask", first[0]["content"])  # Context is data, not system (4.2).
+        self.assertIn("Flask (found in pyproject.toml)", first[-2]["content"])
+        self.assertIn("1| def render_invoice(order):", first[-2]["content"])
         self.assertEqual(first[-1], {"role": "user", "content": "explain render_invoice"})
-        self.assertEqual([message["content"] for message in second[1:]],
+        self.assertEqual([message["content"] for message in second[1:3]] + [second[-1]["content"]],
                          ["explain render_invoice", "first answer", "and make it shorter"])
+        self.assertIn("<<<CODER-AI-DATA", second[-2]["content"])
         self.assertIn("Project: shop (Python) · context: complete, fresh · session: 4 messages (saved)",
                       status)
         self.assertIn("(assumed window)", status)
@@ -111,7 +113,7 @@ class ContextChatTests(ContextUITestCase):
         request = again.provider.client.requests[0]
         self.assertEqual(request[1]["content"], "remember the invoice task")
         self.assertIn("Active task (from your first message): remember the invoice task",
-                      request[0]["content"])
+                      request[-2]["content"])
 
     async def test_text_only_model_gets_context_without_tools(self) -> None:
         """With tools disabled by the gate, chat still carries project context and no tools."""
@@ -125,7 +127,8 @@ class ContextChatTests(ContextUITestCase):
         self.assertFalse(app.tools_active())
         self.assertEqual(len(client.requests), 1)
         self.assertIsNone(client.requests[0]["tools"])
-        self.assertIn("render_invoice", client.requests[0]["messages"][0]["content"])
+        self.assertIn("render_invoice", client.requests[0]["messages"][-2]["content"])
+        self.assertNotIn("render_invoice", client.requests[0]["messages"][0]["content"])
 
     async def test_tool_turns_reuse_the_context(self) -> None:
         """When tools are verified, the tool session gets the same context and history."""
@@ -136,9 +139,12 @@ class ContextChatTests(ContextUITestCase):
             await self.wait_for(pilot, lambda: app.capability is not None)
             await self.send(pilot, "list the invoice files")
             await self.wait_for(pilot, lambda: "listed" in self.log_text(app))
-        system = client.requests[0]["messages"][0]["content"]
-        self.assertIn("Project context gathered read-only by CODER AI:", system)
-        self.assertIn("Flask (found in pyproject.toml)", system)
+        messages = client.requests[0]["messages"]
+        self.assertEqual([message["role"] for message in messages[:1]], ["system"])
+        self.assertNotIn("Flask", messages[0]["content"])
+        self.assertIn("Flask (found in pyproject.toml)", messages[-2]["content"])
+        self.assertIn("<<<CODER-AI-DATA", messages[-2]["content"])
+        self.assertEqual(messages[-1]["content"], "list the invoice files")
         self.assertIsNotNone(client.requests[0]["tools"])
         session = app.context.session
         self.assertEqual([turn.content for turn in session.turns], ["list the invoice files", "listed"])

@@ -139,10 +139,15 @@ class Excerpt:
 
 @dataclass
 class BuiltContext:
-    """The messages sent to the model and an honest account of what fit."""
+    """The messages sent to the model and an honest account of what fit.
+
+    system_text holds only trusted instructions; context_text is the separate data message
+    with everything gathered from the project (untrusted, Phase 4.2), or "" if none.
+    """
 
     messages: list[dict[str, Any]]
     system_text: str
+    context_text: str
     history: list[dict[str, Any]]
     estimated_tokens: int
     budget_tokens: int

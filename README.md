@@ -15,7 +15,7 @@ CODER AI aims to do as much software development work as reasonably possible wit
 - **Claude Code integration (planned) uses the official CLI.** CODER AI will launch your installed `claude` command; you log in through Claude Code itself, with your own account. CODER AI never reads or stores Claude credentials. The integration will initially act only as a read-only reviewer, and it stays disabled if that restriction cannot be verified.
 - **No premium subscription is required.** Every core workflow works with local models only.
 
-Most of this is planned, not built: today CODER AI does not edit files, run commands or talk to any premium or cloud provider. See [implementation status](docs/ARCHITECTURE.md#implementation-status).
+Most of this is planned, not built. Today CODER AI can create and edit project text files only after you approve that exact call. It does not delete files, roll a write back, run commands of the model's choosing, or talk to any premium or cloud provider. See [implementation status](docs/ARCHITECTURE.md#implementation-status).
 
 ## Project documentation
 
@@ -47,6 +47,7 @@ These version-controlled documents are the source of truth for the project. Read
 - Conversation memory per project: earlier messages, the active task, requirements, decisions and open items are saved locally and resumed next time (`/session`, `/new`, `/clear`)
 - Context budget: requests are fitted to the model's real context window, and the UI says what did not fit
 - Planning: the local model turns a development request into a reviewable plan of small tasks with dependencies, acceptance criteria and verification steps; CODER AI validates it, keeps it a draft until you approve it, and tracks the task states you set (`coder plan`, `/plan`). Planning never edits files or runs anything
+- Approved file writes: `create_file`, `write_file` and `edit_file` change text inside the project only after you approve that one call (`write_file` and `edit_file` also require typing `approve`). They do not follow symlinks, leave the project, or delete files. There is no rollback yet
 - Configurable Ollama host and model, stored outside the repository
 - Audit journal: a local, append-only record of model requests, tool calls, approvals and protected changes, without prompts, code or credentials (`coder audit`; see [Audit journal](#audit-journal))
 - Provider selection (`coder provider`, `/provider`); Ollama is the default and currently the only provider. Provider API keys can be kept only in the operating system's credential store, never in the config file (`coder provider key`)
@@ -395,8 +396,11 @@ When you start `coder` inside a project folder, the model can use a small set of
 | `get_file_metadata` | Size, type and modification time, without reading content |
 | `get_project_info` | Project type, main project files and common file extensions |
 | `get_git_status` | Branch and changed files, using `git status` read-only through the hardened Git runner (see [Git safety](#git-safety)) |
+| `create_file` | Creates a new text file. Asks you first. Refuses if the file already exists |
+| `write_file` | Replaces an existing text file. Asks you first and requires typing `approve`. Shows a diff |
+| `edit_file` | Replaces one exact piece of text in an existing file. Asks you first and requires typing `approve`. Shows a diff |
 
-No tool can create, change or delete files, run commands of the model's choosing, or use the network yet. (`get_git_status` runs only the fixed, read-only `git status` described in [Git safety](#git-safety).)
+`create_file`, `write_file` and `edit_file` go through the policy engine. Each approval covers that one call only. They cannot follow a symlink, leave the project folder, write a secret-looking path, create a folder, or delete a file. No tool can run a command of the model's choosing or use the network. (`get_git_status` runs only the fixed, read-only `git status` described in [Git safety](#git-safety).) There is no rollback yet: a write that succeeds stays until you change the file yourself.
 
 ### How a tool call is handled
 
@@ -732,7 +736,8 @@ src/coder_ai/
 │   ├── readiness.py               Hardware fit plus tool-test results per model
 │   ├── workspace.py               Project boundary, ignored and sensitive files
 │   ├── safe_git.py                Hardened, bounded read-only Git runner (untrusted repositories)
-│   └── builtin/                   Read-only built-in tools
+│   ├── commit.py                  Publish step that a timeout can close before a file is replaced
+│   └── builtin/                   Read-only tools, plus create_file, write_file and edit_file
 ├── models/                        Ollama detection and read-only model inventory
 │   ├── ollama.py                  CLI and service/API detection
 │   ├── discovery.py               /api/tags and /api/show parsing
@@ -816,12 +821,12 @@ That store errors (locked, access denied) block the environment-variable fallbac
 
 ### Tool-calling limitations
 
-- Only read-only tools exist. Editing files, running commands and multi-step autonomous workflows are planned for later phases; the approval system is in place, but no built-in tool uses it yet.
+- File tools can create a text file or replace text in one. They cannot delete a file, create a folder, or roll a write back (rollback is a later phase). A command of the model's choosing is still not available.
 - Tools are enabled only for models that pass the structured tool-call test. With the default model (`qwen2.5-coder:7b`) and Ollama 0.40.18 they were disabled when last tested (2026-11-27).
 - The tool-call test uses three short prompts. Passing it shows the model can use Ollama's structured interface; it does not guarantee good tool use in longer tasks.
 - Candidate download models in the catalog have not been tested by CODER AI; whether they pass depends on the model and your Ollama version.
 - The tools themselves (`list_files`, `search_files`) skip a fixed list of folders and do not read `.gitignore`; the project context scan does.
-- When a tool times out, CODER AI stops waiting, but the executor cannot forcibly stop the tool's handler. Its result is discarded, which is harmless for the current read-only tools. `get_git_status` additionally has its own hard deadline: the Git process group is killed after 10 seconds (see [Git safety](#git-safety)).
+- When a tool times out, CODER AI stops waiting, but the executor cannot forcibly stop the tool's handler. A file write publishes only if the time limit has not already closed that step, so a late publish does not replace the file. A publish that has already started is allowed to finish. `get_git_status` additionally has its own hard deadline: the Git process group is killed after 10 seconds (see [Git safety](#git-safety)).
 - Sensitive-file detection uses name patterns. A secret stored under an ordinary file name can still be read if it is inside the project.
 
 ### Context limitations

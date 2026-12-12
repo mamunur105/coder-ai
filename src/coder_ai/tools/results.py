@@ -4,6 +4,8 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from coder_ai.untrusted import neutralize
+
 STATUS_SUCCESS = "success"
 STATUS_ERROR = "error"
 STATUS_INVALID = "invalid"
@@ -47,6 +49,10 @@ class ToolResult:
         return data
 
     def to_message(self) -> dict[str, Any]:
-        """Return the result as a 'tool' role message for the conversation."""
+        """Return the result as a 'tool' role message for the conversation.
+
+        Tool output is untrusted data: chat-template control tokens in it are neutralized
+        (Phase 4.2). The JSON stays valid because neutralizing adds no quote or backslash.
+        """
         return {"role": "tool", "tool_name": self.tool,
-                "content": json.dumps(self.payload(), ensure_ascii=False)}
+                "content": neutralize(json.dumps(self.payload(), ensure_ascii=False))}
