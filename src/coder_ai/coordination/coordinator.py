@@ -87,6 +87,15 @@ def coordinate_plan_sequential(
     except DependencyError as error:
         raise PlanError(str(error)) from error
 
+    from coder_ai.autonomy.config import load_autonomy_settings
+    from coder_ai.autonomy.levels import allows_task_execution
+
+    if not allows_task_execution(load_autonomy_settings().level):
+        raise PlanError(
+            "Autonomy is suggest-only: `plan coordinate` is disabled. "
+            "Use `coder autonomy set approve_plan` or higher after you approve the plan."
+        )
+
     record_coordination_started(
         plan_id=plan.id,
         task_count=len(order),

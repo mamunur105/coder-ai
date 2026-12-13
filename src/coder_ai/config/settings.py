@@ -42,6 +42,10 @@ DEFAULT_CONFIG_TEMPLATE = f"""\
 # Optional external reviewer after verification (Phase 8.1):
 # [reviewer]
 # enabled = false
+
+# Autonomy for task execution (Phase 9.1). Default: approve_each_action.
+# [autonomy]
+# level = "approve_each_action"
 """
 
 

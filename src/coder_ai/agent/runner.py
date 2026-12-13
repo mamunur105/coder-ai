@@ -109,15 +109,15 @@ def _task_prompt(task: Task) -> str:
 
 
 def _validate_run(plan: Plan, task: Task, *, recover: bool) -> None:
+    from coder_ai.agent.recovery import validate_recover_request
+
     if plan.status != PLAN_APPROVED:
         raise PlanError(f"The plan is {plan.status}. Approve the plan before running a task.")
     if task.status not in (READY, IN_PROGRESS):
         raise PlanError(f"{task.id} is {task.status.replace('_', ' ')} and cannot be run.")
     if task.execution is not None and task.execution.status == EXEC_RUNNING:
         raise PlanError(f"{task.id} already has a run in progress.")
-    if task.execution is not None and task.execution.status == EXEC_INTERRUPTED and not recover:
-        raise PlanError(f"{task.id} has an interrupted run. Re-run with --recover after you "
-                        "inspected the project (and roll back if needed).")
+    validate_recover_request(task, recover=recover)
 
 
 def run_task(
@@ -134,8 +134,13 @@ def run_task(
     cancel: threading.Event | None = None,
     recover: bool = False,
     on_event: Callable[[str], None] | None = None,
+    lock_root: Any | None = None,
 ) -> TaskRunResult:
     """Execute one task with tools; returns an updated plan (caller must save)."""
+    from coder_ai.agent.recovery import ExecutionLock, ExecutionLockError, clear_interrupted_execution
+    from coder_ai.agent.regression import archive_verification_before_new_run
+    from coder_ai.autonomy.context import task_execution_context
+
     task = plan.task(task_id)
     if task is None:
         raise PlanError(f"No task {task_id.upper()} in this plan")
@@ -144,13 +149,26 @@ def run_task(
     if not capability.enabled or capability.model != model:
         raise PlanError("The active model has not passed the tool-call test, so tasks cannot "
                         "be executed. Choose a tool-capable model.")
-    if recover and task.execution is not None and task.execution.status == EXEC_INTERRUPTED:
-        task = replace(task, execution=None)
+    if recover:
+        task = clear_interrupted_execution(task)
         plan = _set_task(plan, task)
     _validate_run(plan, task, recover=recover)
     if task.status == READY:
         plan = transition(plan, task.id, IN_PROGRESS)
         task = plan.task(task.id) or task
+
+    task = archive_verification_before_new_run(task)
+    plan = _set_task(plan, task)
+
+    lock = None
+    if lock_root is not None:
+        from coder_ai.agent.recovery import execution_lock_path
+
+        lock = ExecutionLock(execution_lock_path(lock_root, plan.id, task.id))
+        try:
+            lock.acquire()
+        except ExecutionLockError as error:
+            raise PlanError(str(error)) from error
 
     run_id = secrets.token_hex(6)
     changeset_id = f"task-{task.id.lower()}-{run_id}"
@@ -160,11 +178,14 @@ def run_task(
     plan = _set_task(plan, replace(task, execution=execution))
     token_scope = task_scope(plan.id, task.id, run_id)
     try:
-        with audit.correlation(changeset_id):
-            outcome, turn_error = _run_turn(
-                task, context, provider, model, registry, approver, limits, cancel, on_event)
+        with task_execution_context(plan_approved=plan.status == PLAN_APPROVED):
+            with audit.correlation(changeset_id):
+                outcome, turn_error = _run_turn(
+                    task, context, provider, model, registry, approver, limits, cancel, on_event)
     finally:
         clear_task_scope(token_scope)
+        if lock is not None:
+            lock.release()
 
     ended = now()
     tool_calls = len(outcome.results) if outcome else 0

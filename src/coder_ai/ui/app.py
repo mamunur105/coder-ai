@@ -365,7 +365,11 @@ class CoderApp(App):
         else:
             local = "Local AI: Not configured"
 
-        line = f"● {local}  |  External Supervisor: {self.supervisor_status}"
+        from coder_ai.autonomy.config import load_autonomy_settings
+
+        autonomy = load_autonomy_settings().level
+        line = (f"● {local}  |  Autonomy: {autonomy}  |  "
+                f"External Supervisor: {self.supervisor_status}")
         recording = audit.get_journal().status()
         if recording.blocked:
             line += "  |  Audit: unavailable, protected actions blocked"

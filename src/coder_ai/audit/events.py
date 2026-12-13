@@ -201,6 +201,12 @@ COORD_SKIP_REASONS_META = frozenset({
     "dependency_failed",
     "not_ready",
 })
+AUTONOMY_LEVELS_META = frozenset({
+    "suggest_only",
+    "approve_each_action",
+    "approve_plan",
+    "policy_bounded",
+})
 TASK_RETRY_REASONS = frozenset({
     "safe_local_retry",
     "not_eligible",
@@ -407,6 +413,18 @@ CATALOGUE: dict[str, EventSpec] = {spec.type: spec for spec in (
            "complexity": TASK_COMPLEXITIES, "outcome": ROUTING_OUTCOMES_META,
            "reason": ROUTING_REASONS, "capabilities": int,
            "provider": str, "model": str, "reviewer": str},
+          {ResourceKind.PLAN}),
+    _spec("autonomy.changed", Category.CONFIG, Importance.CRITICAL, (Action.UPDATE,),
+          _ACTION_OUTCOMES,
+          {"previous": AUTONOMY_LEVELS_META, "level": AUTONOMY_LEVELS_META, "source": str},
+          {ResourceKind.CONFIG}),
+    _spec("autonomy.auto_approved", Category.APPROVAL, Importance.NORMAL, (Action.APPROVE,),
+          {O.ALLOWED},
+          {"tool": str, "permission": str, "destructive": bool, "level": AUTONOMY_LEVELS_META},
+          {ResourceKind.TOOL}),
+    _spec("task.regression.recorded", Category.USER, Importance.NORMAL, (Action.RECORD,),
+          {O.SUCCEEDED, O.FAILED},
+          {"task": str, "for_run_id": str, "checks": int, "passed": int, "history_size": int},
           {ResourceKind.PLAN}),
 )}
 del O

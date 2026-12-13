@@ -299,6 +299,7 @@ class TaskVerification:
     summary: str
     overridden: bool
     override_note: str | None
+    for_run_id: str = ""
 
     @classmethod
     def from_dict(cls, data: Any) -> "TaskVerification":
@@ -306,7 +307,7 @@ class TaskVerification:
         data = _object(
             data, "verification",
             ("started_at", "ended_at", "status", "checks", "summary", "overridden"),
-            ("override_note",),
+            ("override_note", "for_run_id"),
         )
         if not isinstance(data["overridden"], bool):
             raise PlanDataError("verification overridden must be true or false")
@@ -318,6 +319,7 @@ class TaskVerification:
             _text(data["summary"], "verification summary"),
             data["overridden"],
             _text(data.get("override_note"), "override_note", allow_none=True),
+            _text(data.get("for_run_id", ""), "for_run_id"),
         )
 
 
@@ -467,6 +469,7 @@ class Task:
     revision: int = 1
     execution: TaskExecution | None = None
     verification_record: TaskVerification | None = None
+    verification_history: tuple[TaskVerification, ...] = ()
     failure_history: tuple[TaskFailureRecord, ...] = ()
     retry_state: TaskRetryState | None = None
     ai_review: TaskAiReview | None = None
@@ -485,8 +488,8 @@ class Task:
                  "acceptance_criteria", "verification", "complexity", "created_at", "updated_at")
         data = _object(data, "task", names,
                        ("status_reason", "completion", "source", "revision", "execution",
-                        "verification_record", "failure_history", "retry_state", "ai_review",
-                        "supervisor"))
+                        "verification_record", "verification_history", "failure_history",
+                        "retry_state", "ai_review", "supervisor"))
         task_id = _text(data["id"], "task id")
         if not TASK_ID.match(task_id):
             raise PlanDataError(f"invalid task id {task_id!r}")
@@ -514,6 +517,10 @@ class Task:
             if data.get("execution") is not None else None,
             verification_record=TaskVerification.from_dict(data["verification_record"])
             if data.get("verification_record") is not None else None,
+            verification_history=tuple(
+                TaskVerification.from_dict(item)
+                for item in _list(data.get("verification_history") or [], "verification_history")
+            ),
             failure_history=tuple(
                 TaskFailureRecord.from_dict(item)
                 for item in _list(data.get("failure_history") or [], "failure_history")

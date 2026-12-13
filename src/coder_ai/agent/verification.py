@@ -166,13 +166,19 @@ def verify_task(
     parsed = parse_verification_checks(task)
     started = now()
     if parsed is None:
-        finished = TaskVerification(
-            started, started, VERIF_UNAVAILABLE, (),
-            "No allowlisted verification command was recognized in this task's verification step.",
-            overridden=False, override_note=None)
+        from coder_ai.agent.regression import audit_regression_snapshot, stamp_verification_run_id
+
+        finished = stamp_verification_run_id(
+            task,
+            TaskVerification(
+                started, started, VERIF_UNAVAILABLE, (),
+                "No allowlisted verification command was recognized in this task's verification step.",
+                overridden=False, override_note=None),
+        )
         plan = _set_task(plan, replace(task, verification_record=finished))
         plan = record(plan, "verification", f"{task.id} verification unavailable")
         _audit_verify(plan, task.id, finished)
+        audit_regression_snapshot(plan, plan.task(task.id) or task, finished)
         return VerifyTaskResult(plan, task.id, finished)
 
     checks: list[VerificationCheckResult] = []
@@ -191,11 +197,18 @@ def verify_task(
         failed = [c.command_id for c in checks if not c.passed]
         status, summary = VERIF_FAILED, f"Check(s) failed: {', '.join(failed)}."
 
-    finished = TaskVerification(
-        started, ended, status, tuple(checks), summary, overridden=False, override_note=None)
+    from coder_ai.agent.regression import audit_regression_snapshot, stamp_verification_run_id
+
+    finished = stamp_verification_run_id(
+        task,
+        TaskVerification(
+            started, ended, status, tuple(checks), summary, overridden=False, override_note=None),
+    )
     plan = _set_task(plan, replace(task, verification_record=finished))
     plan = record(plan, "verification", f"{task.id} verification {status}")
     _audit_verify(plan, task.id, finished)
+    audit_regression_snapshot(plan, plan.task(task.id) or replace(task, verification_record=finished),
+                              finished)
 
     if auto_complete and status == VERIF_PASSED:
         plan = transition(plan, task.id, COMPLETED, note=summary, completed_by=SOURCE_VERIFICATION)

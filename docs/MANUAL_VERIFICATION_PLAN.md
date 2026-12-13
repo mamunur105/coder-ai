@@ -222,3 +222,15 @@ Read-only tools still record one `policy.allowed` event per call. Phase 4.3 adde
 1. `coder plan coordinate` runs T1 then T2 when T2 depends on T1; completed tasks are skipped.
 2. When T1 fails, T2 is blocked and coordination stops with a clear reason.
 3. Audit shows `coordination.started` / `coordination.completed` / `coordination.task_skipped`.
+
+## 15. Phase 9.1 — autonomy, regression verification, reporting and recovery
+
+**Not run.** Automated coverage in `tests/test_phase_9_1.py` and the full suite on macOS.
+
+1. `coder autonomy show` and `coder autonomy set approve_plan` persist level; TUI status line shows `Autonomy:`.
+2. At `suggest_only`, `coder plan run` and `coder plan coordinate` refuse; planning still works.
+3. At `approve_plan`, non-destructive task tools auto-approve during `plan run` after plan approval; `write_file`/`edit_file` replace still require typing `approve`.
+4. After a successful `plan run`, change a file manually, run `coder plan verify` — verification must re-run; stale pass must not mark done.
+5. `coder plan report T1 --json` has `schema_version` 1 and no credential or source fields.
+6. Kill a run mid-task; reload plan; `--recover` after inspect; duplicate concurrent `plan run` on the same task is refused while lock held.
+7. Audit: `autonomy.changed`, `autonomy.auto_approved`, `task.regression.recorded` metadata only.

@@ -34,6 +34,20 @@ def build_parser() -> argparse.ArgumentParser:
         "doctor",
         help="check Python, configuration, Ollama connectivity and installed models",
     )
+    autonomy = commands.add_parser(
+        "autonomy",
+        help="show or set task execution autonomy (Phase 9.1)",
+        description="Autonomy adjusts who approves protected tools during plan task runs. "
+                    "The policy engine is unchanged: destructive and external actions still "
+                    "need explicit approval.",
+    )
+    autonomy_actions = autonomy.add_subparsers(dest="autonomy_action", metavar="ACTION")
+    autonomy_actions.add_parser("show", help="show the effective autonomy level")
+    autonomy_set = autonomy_actions.add_parser("set", help="save an autonomy level in config.toml")
+    autonomy_set.add_argument(
+        "level",
+        help="suggest_only | approve_each_action | approve_plan | policy_bounded",
+    )
     hardware = commands.add_parser(
         "hardware",
         help="show a read-only profile of this computer's CPU, memory, GPU and storage",
@@ -200,6 +214,12 @@ def build_parser() -> argparse.ArgumentParser:
     route.add_argument("task_id", metavar="TASK_ID", help="task id, e.g. T1")
     route.add_argument("--json", action="store_true", help="print machine-readable JSON")
     verify.add_argument("task_id", help="task id, for example T1")
+    plan_report = plan_actions.add_parser(
+        "report",
+        help="structured execution report for one task or the whole plan (Phase 9.1)",
+    )
+    plan_report.add_argument("task_id", nargs="?", help="task id (default: every task)")
+    plan_report.add_argument("--json", action="store_true", help="print machine-readable JSON")
     task = plan_actions.add_parser("task", help="change a task's status yourself")
     task.add_argument("action", choices=("start", "done", "fail", "block", "unblock", "pause",
                                          "reopen", "cancel"))
@@ -991,6 +1011,31 @@ def run_review(action: str | None, args: argparse.Namespace) -> int:
     return 0
 
 
+def run_autonomy(action: str | None, args: argparse.Namespace) -> int:
+    """Show or set autonomy level."""
+    from coder_ai.autonomy.config import load_autonomy_settings, save_autonomy_level, supported_levels_text
+    from coder_ai.autonomy.levels import describe_level
+    from coder_ai.config.settings import ConfigError
+
+    action = action or "show"
+    try:
+        if action == "show":
+            settings = load_autonomy_settings()
+            print(f"Autonomy: {settings.level}")
+            print(describe_level(settings.level))
+            print(f"Supported levels: {supported_levels_text()}")
+            return 0
+        if action == "set":
+            saved = save_autonomy_level(args.level)
+            print(f"Autonomy level saved: {saved.level} ({describe_level(saved.level)})")
+            return 0
+    except (ConfigError, ValueError) as error:
+        _print_report(str(error), file=sys.stderr)
+        return 1
+    _print_report(f"Unknown autonomy action {action!r}", file=sys.stderr)
+    return 1
+
+
 def run_plan(action: str | None, args: argparse.Namespace) -> int:
     """Plan and track work. Exit codes: 0 done, 1 refused, invalid or failed, 2 bad config."""
     from coder_ai.agent import PlanError, PlanOrchestrator
@@ -1399,6 +1444,48 @@ def run_plan(action: str | None, args: argparse.Namespace) -> int:
             if result.ai_review is not None and result.ai_review.status in ("failed", "refused"):
                 exit_ok = False
             return 0 if exit_ok else 1
+        elif action == "report":
+            from coder_ai.agent.execution_report import (
+                build_plan_report,
+                build_task_report,
+                format_task_report_text,
+            )
+            from coder_ai.autonomy.config import load_autonomy_settings
+
+            settings = load_settings()
+            autonomy = load_autonomy_settings()
+            if getattr(args, "task_id", None):
+                task = plans.plan.task(args.task_id)
+                if task is None:
+                    raise PlanError(f"No task {args.task_id.upper()} in this plan.")
+                payload = build_task_report(
+                    plans.plan,
+                    task,
+                    provider_id=settings.provider,
+                    model=settings.model,
+                )
+                payload["autonomy_level"] = autonomy.level
+                if args.json:
+                    print(json_text(payload))
+                else:
+                    _print_report(format_task_report_text(payload))
+                    print(f"Autonomy: {autonomy.level}")
+                return 0
+            report = build_plan_report(
+                plans.plan,
+                provider_id=settings.provider,
+                model=settings.model,
+            )
+            body = report.to_dict()
+            body["autonomy_level"] = autonomy.level
+            if args.json:
+                print(json_text(body))
+            else:
+                for entry in report.tasks:
+                    _print_report(format_task_report_text(entry))
+                    print("")
+                print(f"Autonomy: {autonomy.level}")
+            return 0
         elif action == "verify":
             result = plans.verify_task(args.task_id)
             task_after = result.plan.task(result.task_id)
@@ -1926,6 +2013,9 @@ def _run(args: argparse.Namespace) -> int:
         from coder_ai.setup.doctor import run_doctor
 
         return run_doctor()
+
+    if args.command == "autonomy":
+        return run_autonomy(args.autonomy_action, args)
 
     if args.command == "hardware":
         return show_hardware(args.json)

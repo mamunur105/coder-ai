@@ -39,11 +39,15 @@ def _status(plan: Plan) -> str:
 
 def status_line(plan: Plan | None) -> str:
     """Return one line for the terminal UI."""
+    from coder_ai.autonomy.config import load_autonomy_settings
+
+    autonomy = load_autonomy_settings().level
     if plan is None:
-        return "Plan: none (/plan create REQUEST)"
+        return f"Plan: none (/plan create REQUEST) · Autonomy: {autonomy}"
     counts = progress(plan)
     parts = [f"Plan: {plan.summary[:60]}", _status(plan),
-             f"{counts.done}/{counts.total - counts.counts[CANCELLED]} done"]
+             f"{counts.done}/{counts.total - counts.counts[CANCELLED]} done",
+             f"autonomy: {autonomy}"]
     for status in (BLOCKED, FAILED):
         if counts.counts[status]:
             parts.append(f"{counts.counts[status]} {status}")

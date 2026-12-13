@@ -105,12 +105,14 @@ class PlanOrchestrator:
         """Load the project's active plan, if one is saved."""
         if self.context.available:
             with self._lock:
+                from coder_ai.agent.regression import heal_stale_verifications
                 from coder_ai.agent.runner import heal_interrupted_executions
                 from coder_ai.agent.verification import heal_interrupted_verifications
 
                 plan = self.store.active(self.project_id)
                 if plan is not None:
-                    healed = heal_interrupted_verifications(heal_interrupted_executions(plan))
+                    healed = heal_stale_verifications(
+                        heal_interrupted_verifications(heal_interrupted_executions(plan)))
                     plan = self._save(healed) if healed is not plan else healed
                 self.plan = plan
         return self.plan
@@ -442,6 +444,9 @@ class PlanOrchestrator:
             retry_decision_message,
         )
         from coder_ai.agent.runner import run_task as execute_task
+        from coder_ai.autonomy.approver import wrap_approver
+        from coder_ai.autonomy.config import load_autonomy_settings
+        from coder_ai.autonomy.levels import allows_task_execution
         from coder_ai.agent.schema import (
             COMPLETED,
             EXEC_SUCCEEDED,
@@ -456,18 +461,14 @@ class PlanOrchestrator:
         from coder_ai.supervisor.audit import record_supervisor_evaluation
         from coder_ai.supervisor.evaluate import evaluate_task
 
-        if recover:
-            task = self._active().task(task_id)
-            if task and task.execution is not None:
-                from dataclasses import replace as dc_replace
-
-                from coder_ai.agent.schema import EXEC_INTERRUPTED
-
-                if task.execution.status == EXEC_INTERRUPTED:
-                    cleared = dc_replace(task, execution=None)
-                    plan = dc_replace(self._active(), tasks=tuple(
-                        cleared if item.id == task.id else item for item in self._active().tasks))
-                    self._save(plan)
+        autonomy = load_autonomy_settings()
+        if not allows_task_execution(autonomy.level):
+            raise PlanError(
+                "Autonomy is suggest-only: tool execution is disabled. "
+                "Raise autonomy (`coder autonomy set approve_each_action`) or change tasks manually."
+            )
+        effective_approver = wrap_approver(approver, autonomy)
+        lock_root = self.store.store.root if self.context.available else None
         plan = self._active()
         task = plan.task(task_id)
         if task is None:
@@ -491,8 +492,8 @@ class PlanOrchestrator:
         classification = None
         while True:
             result = execute_task(
-                plan, task_id, self.context, provider, model, registry, approver,
-                capability, recover=recover, cancel=cancel)
+                plan, task_id, self.context, provider, model, registry, effective_approver,
+                capability, recover=recover, cancel=cancel, lock_root=lock_root)
             plan = result.plan
             recover = False
             if result.execution.status == EXEC_SUCCEEDED:

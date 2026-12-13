@@ -50,13 +50,9 @@ def require_verification_or_override(task: Task, *, override: bool) -> None:
     """Refuse marking a task done without passed verification unless override is set."""
     if override:
         return
-    record = task.verification_record
-    if record is None or record.status != VERIF_PASSED:
-        state = "not run" if record is None else record.status.replace("_", " ")
-        raise TransitionError(
-            f"{task.id} cannot be marked done: verification is {state}. "
-            f"Run `coder plan verify {task.id}` or use --override-verification after you "
-            "checked manually.")
+    from coder_ai.agent.regression import gate_completion_verification
+
+    gate_completion_verification(task)
 
 
 def record(plan: Plan, kind: str, detail: str) -> Plan:

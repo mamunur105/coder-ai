@@ -66,7 +66,10 @@ Legend: **Implemented** = in code with tests · **Partial** = foundation exists,
 | Cost-aware escalation and usage reporting | Planned (7.2+, [ADR-017](ARCHITECTURE_DECISIONS.md#adr-017-cost-aware-task-routing)) | Retries and premium escalation are 7.2 |
 | AI supervisor (structured) | Done (8.2, [ADR-040](ADR-040-ai-supervisor.md)); manual pending | Deterministic evaluation; gates completion |
 | Multi-task coordination | Done (8.3 sequential, [ADR-041](ADR-041-multi-task-coordination.md)); parallel deferred | `coder plan coordinate` |
-| Autonomy levels, crash recovery | Planned (9.1) | |
+| Autonomy levels | Done (9.1, [ADR-042](ADR-042-autonomy-and-end-to-end-reliability.md)); automated tests on macOS; manual TUI pending | `autonomy/`; `coder autonomy`; status in CLI/TUI |
+| Regression verification (run-linked) | Done (9.1) | `agent/regression.py`; `for_run_id`, `verification_history` |
+| Execution reporting | Done (9.1) | `agent/execution_report.py`; `coder plan report` |
+| Crash recovery and task resumption | Done (9.1) | `agent/recovery.py`; locks; `--recover` validation |
 | PyPI / Homebrew | Planned (10.x) | |
 
 ## Components to preserve and generalize

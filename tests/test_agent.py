@@ -486,7 +486,9 @@ class OrchestratorTests(AgentTestCase):
         for part in ("2 total, 1 completed", "1 blocked", "T1 [completed (marked by you)]",
                      "Task states are set by you unless verification passed"):
             self.assertIn(part, text)
-        self.assertIn("1/2 done · 1 blocked", status_line(plans.plan))
+        line = status_line(plans.plan)
+        self.assertIn("1/2 done", line)
+        self.assertIn("1 blocked", line)
         data = plan_json(plans.plan)
         self.assertFalse(data["verified_by_coder_ai"])
         self.assertEqual(data["progress"]["counts"]["blocked"], 1)
