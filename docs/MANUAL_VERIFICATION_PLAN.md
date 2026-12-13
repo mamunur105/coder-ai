@@ -234,3 +234,13 @@ Read-only tools still record one `policy.allowed` event per call. Phase 4.3 adde
 5. `coder plan report T1 --json` has `schema_version` 1 and no credential or source fields.
 6. Kill a run mid-task; reload plan; `--recover` after inspect; duplicate concurrent `plan run` on the same task is refused while lock held.
 7. Audit: `autonomy.changed`, `autonomy.auto_approved`, `task.regression.recorded` metadata only.
+
+## 16. macOS terminal UI polish
+
+**Not run** as an interactive walkthrough. Automated UI tests: `tests/test_agent_ui.py`, `tests/test_tool_ui.py`, `tests/test_streaming.py`, `tests/test_ui_presenter.py` (headless Textual driver on macOS).
+
+1. Resize the terminal window while chatting; conversation remains readable.
+2. `/plan run T1` on an approved plan with a tool-capable model: status line shows task activity; approval dialog shows autonomy and policy; verification and supervisor summaries appear without file bodies.
+3. `/reviewers` lists CLI reviewer probes without network egress.
+4. Esc stops streaming, tool turns, planning and plan task runs without corrupting saved plan state.
+5. Up/Down recall prompt history.

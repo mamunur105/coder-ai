@@ -428,6 +428,7 @@ class PlanOrchestrator:
         review_provider: str | None = None,
         egress_approver: Any | None = None,
         apply_supervisor: bool = True,
+        on_event: Any | None = None,
     ) -> Any:
         """Run one task with tools; saves the plan and returns TaskRunResult."""
         from dataclasses import replace as dc_replace
@@ -493,7 +494,8 @@ class PlanOrchestrator:
         while True:
             result = execute_task(
                 plan, task_id, self.context, provider, model, registry, effective_approver,
-                capability, recover=recover, cancel=cancel, lock_root=lock_root)
+                capability, recover=recover, cancel=cancel, lock_root=lock_root,
+                on_event=on_event)
             plan = result.plan
             recover = False
             if result.execution.status == EXEC_SUCCEEDED:

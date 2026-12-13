@@ -400,8 +400,9 @@ class ToolEventUITests(TerminalUITestMixin, ToolUITestCase):
             details = str(app.screen.query_one("#approval-details").render())
             self.assertEqual(forbidden(details), [])
             self.assertIn("write_note", details)
-            self.assertIn(UNICODE, details)
-            self.assertIn("\\u009b31m", details)  # C1 is shown escaped, not hidden
+            self.assertIn("characters", details)  # Large/sensitive argument bodies are abbreviated.
+            self.assertNotIn(CSI, details)
+            self.assertNotIn(OSC_TITLE, details)
             self.assert_screen_safe(app)
             await pilot.press("escape")
 

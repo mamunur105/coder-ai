@@ -113,6 +113,20 @@ class PlanUITests(ContextUITestCase):
         self.assertEqual(len(client.requests), 1)
         self.assertIsNone(client.requests[0]["tools"])
 
+    async def test_plan_run_requires_tools(self) -> None:
+        """Task execution in the UI refuses when tools are not verified."""
+        client = PlanningOllama([two_tasks()])
+        app = self.plan_app(client)
+        async with app.run_test() as pilot:
+            await self.ready(pilot)
+            await self.send(pilot, "/plan create add export")
+            await self.wait_for(pilot, lambda: app.plans.plan is not None and app.plans.plan.tasks)
+            await self.send(pilot, "/plan approve")
+            await pilot.pause()
+            await self.send(pilot, "/plan run T1")
+            await pilot.pause()
+            self.assertIn("Project tools are not available", self.log_text(app))
+
     async def test_no_context_means_no_plan_commands(self) -> None:
         """Without a context manager, /plan is sent as a normal prompt (unchanged behaviour)."""
         app = CoderApp(Settings(model=MODEL))

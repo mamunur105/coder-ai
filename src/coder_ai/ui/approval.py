@@ -5,10 +5,13 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static
 
+from coder_ai.autonomy.config import load_autonomy_settings
+from coder_ai.autonomy.levels import describe_level
 from coder_ai.models.report import clean_lines, json_text
-from coder_ai.tools.permissions import ApprovalRequest
+from coder_ai.tools.permissions import ApprovalRequest, PermissionLevel
 
 CONFIRM_WORD = "approve"
+_SENSITIVE_ARG_KEYS = frozenset({"content", "new_content", "text", "patch", "body"})
 
 
 class ApprovalScreen(ModalScreen[bool]):
@@ -52,21 +55,42 @@ class ApprovalScreen(ModalScreen[bool]):
         super().__init__()
         self.request = request
 
+    @staticmethod
+    def _safe_arguments(arguments: dict) -> dict:
+        """Return argument names and short values; omit large text bodies."""
+        safe: dict = {}
+        for key, value in arguments.items():
+            if key in _SENSITIVE_ARG_KEYS and isinstance(value, str):
+                safe[key] = f"<{len(value)} characters>"
+            elif isinstance(value, str) and len(value) > 120:
+                safe[key] = value[:120] + "…"
+            else:
+                safe[key] = value
+        return safe
+
     def details(self) -> str:
         """Return the description of the requested action, without terminal control characters."""
         request = self.request
+        autonomy = load_autonomy_settings().level
+        policy_hint = {
+            PermissionLevel.READ_ONLY: "Policy: read-only (allowed).",
+            PermissionLevel.WRITE_REQUIRES_APPROVAL: "Policy: write — needs your approval.",
+            PermissionLevel.COMMAND_REQUIRES_APPROVAL: "Policy: command — needs your approval.",
+            PermissionLevel.EXTERNAL_REQUIRES_APPROVAL: "Policy: external — needs approval and egress consent.",
+        }.get(request.permission, "Policy: protected action.")
         lines = [
+            f"Autonomy:    {autonomy} ({describe_level(autonomy)})",
+            policy_hint,
             f"Tool:        {request.tool}",
-            f"Permission:  {request.permission.value}",
             f"Action:      {request.action}",
             f"Target:      {request.target}",
-            f"Arguments:   {json_text(request.arguments, indent=None)}",
+            f"Arguments:   {json_text(self._safe_arguments(request.arguments), indent=None)}",
             f"Impact:      {request.impact}",
             "",
-            "The model asked for this. Approve only if you want it to happen.",
+            "The model asked for this. Reject is the default; Approve only if you want it to run.",
         ]
         if request.destructive:
-            lines.append(f"This action is destructive. Type '{CONFIRM_WORD}' to enable Approve.")
+            lines.append(f"Destructive: type '{CONFIRM_WORD}' below to enable Approve.")
         return clean_lines("\n".join(lines))
 
     def compose(self) -> ComposeResult:

@@ -105,7 +105,7 @@ class CoderAppTests(unittest.IsolatedAsyncioTestCase):
         """Advertise Ctrl+Q, the key Textual uses to quit."""
         app = CoderApp()
         async with app.run_test():
-            self.assertIn("Ctrl+Q: Exit", str(app.query_one("#help").render()))
+            self.assertIn("Ctrl+Q: Quit", str(app.query_one("#help").render()))
 
     async def test_prompt_round_trip_records_answer(self) -> None:
         """Submit a prompt and record the mocked model answer."""

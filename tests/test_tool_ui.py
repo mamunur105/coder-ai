@@ -197,7 +197,7 @@ class ApprovalTests(ToolUITestCase):
         async with app.run_test() as pilot:
             await self.start_protected_turn(pilot, app)
             details = str(app.screen.query_one("#approval-details").render())
-            for part in ("write_note", "write_requires_approval", "hello", "Impact"):
+            for part in ("write_note", "Policy: write", "hello", "Impact", "Autonomy:"):
                 self.assertIn(part, details)
             self.assertEqual(self.written, [])
             await pilot.press("tab", "enter")

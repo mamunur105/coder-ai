@@ -79,6 +79,7 @@ COMMAND_HELP = (
     ("/plan ...", "plan a request as tasks and track them (/plan help)"),
     ("/provider", "show the active AI provider (change it with `coder provider`)"),
     ("/model [NAME]", "list models, or switch this session to NAME (asks first)"),
+    ("/reviewers", "show whether external CLI reviewers are available"),
 )
 PLAN_HELP = (
     ("/plan create TEXT", "ask the local model for a draft plan (Esc cancels)"),
@@ -96,14 +97,19 @@ PLAN_HELP = (
     ("/plan priority ID LEVEL", "set a task's priority: high, medium or low"),
     ("/plan remove ID", "remove a task from a draft"),
     ("/plan use PLAN_ID", "switch to a saved plan"),
+    ("/plan run TASK [--recover]", "run one approved task with tools (per-call approvals)"),
+    ("/plan verify TASK", "re-run deterministic verification for a task"),
+    ("/plan coordinate [--recover]", "run ready tasks in order (sequential)"),
+    ("/plan report [TASK]", "execution report for one task or the whole plan"),
 )
 PLAN_TASK_ACTIONS = frozenset({"start", "done", "fail", "block", "unblock", "pause", "reopen", "cancel"})
+PLAN_EXEC_ACTIONS = frozenset({"run", "verify", "coordinate", "report"})
 NOTE_COMMANDS = {"/require": "requirements", "/decide": "decisions", "/todo": "open_items"}
 COMMANDS = frozenset({"/help", "/done", *(item[0].split()[0] for item in COMMAND_HELP)})
 PLAN_MODEL_ACTIONS = frozenset({"create", "replan", "answer", "retry"})
 PLAN_ACTIONS = frozenset({"help", "list", "use", "status", "show", "next", "validate", "approve",
-                          "reject", "require", "priority", "remove", *PLAN_MODEL_ACTIONS,
-                          *PLAN_TASK_ACTIONS})
+                          "reject", "require", "priority", "remove", *PLAN_EXEC_ACTIONS,
+                          *PLAN_MODEL_ACTIONS, *PLAN_TASK_ACTIONS})
 
 
 def clipboard_command(
@@ -218,7 +224,11 @@ class _ApprovalWaiter:
 class CoderApp(App):
     """Provide the interactive CODER AI terminal interface."""
 
-    BINDINGS = [("escape", "stop_tools", "Stop")]
+    BINDINGS = [
+        ("escape", "stop_tools", "Stop"),
+        ("up", "history_back", "Previous prompt"),
+        ("down", "history_forward", "Next prompt"),
+    ]
     # The streaming answer's unfinished line is redrawn at most this often (seconds).
     LIVE_REFRESH = 0.05
 
@@ -306,6 +316,10 @@ class CoderApp(App):
         self.context = context
         self.plans = PlanOrchestrator(context) if context is not None else None
         self._plan_cancel: threading.Event | None = None
+        self._plan_run_cancel: threading.Event | None = None
+        self._prompt_history: list[str] = []
+        self._history_cursor: int = -1
+        self._activity_detail: str = ""
         self.capability: Capability | None = None
         self._turn: TurnState | None = None
         self._chat_worker: Worker | None = None
@@ -345,6 +359,8 @@ class CoderApp(App):
             return "a tool turn is running"
         if self._plan_cancel is not None:
             return "planning is running"
+        if self._plan_run_cancel is not None:
+            return "a plan task is running"
         if self._switching:
             return "a model switch is waiting for your answer"
         if self.query_one("#prompt", Input).disabled:
@@ -370,6 +386,8 @@ class CoderApp(App):
         autonomy = load_autonomy_settings().level
         line = (f"● {local}  |  Autonomy: {autonomy}  |  "
                 f"External Supervisor: {self.supervisor_status}")
+        if self._activity_detail:
+            line += f"  |  {self._activity_detail}"
         recording = audit.get_journal().status()
         if recording.blocked:
             line += "  |  Audit: unavailable, protected actions blocked"
@@ -450,8 +468,8 @@ class CoderApp(App):
                 yield Button("Copy Conversation", id="copy-chat")
 
             yield Static(
-                "Enter: Send Prompt    /help: Commands    Ctrl+Q: Exit"
-                if self.context is not None else "Enter: Send Prompt    Ctrl+Q: Exit",
+                "Enter: Send  |  Esc: Stop  |  Up/Down: History  |  /help  |  Ctrl+Q: Quit"
+                if self.context is not None else "Enter: Send  |  Esc: Stop  |  Ctrl+Q: Quit",
                 id="help",
             )
 
@@ -472,7 +490,11 @@ class CoderApp(App):
                 Text(f"Local model: {self.provider.model} via {self.provider.info.name} at "
                      f"{self.provider.info.endpoint}")
             )
-            conversation.write("Describe a programming task to get started.")
+            conversation.write("Describe a programming task, or type /help for commands.")
+            if self.context is not None:
+                conversation.write(
+                    Text("With an approved plan, use /plan run TASK to execute one step with tools.",
+                         style="dim"))
         else:
             conversation.write(
                 Text("No local model is configured. Run `coder doctor` for help.")
@@ -745,6 +767,10 @@ class CoderApp(App):
             self._show_block(format_session(context))
         elif command == "/provider":
             self._show_block(self._provider_text())
+        elif command == "/reviewers":
+            from coder_ai.ui.reviewers import format_reviewer_status
+
+            self._show_block(format_reviewer_status())
         elif command == "/model":
             self._model_command(argument)
         elif command == "/context":
@@ -839,8 +865,197 @@ class CoderApp(App):
         elif action == "remove":
             plans.remove_task(rest)
             self._note(f"Removed {rest.upper()} from the draft.", "cyan")
+        elif action == "run":
+            task_id, recover = self._parse_plan_task_flags(rest)
+            self._start_plan_task_run(task_id, recover=recover)
+        elif action == "verify":
+            task_id, _ = self._parse_plan_task_flags(rest)
+            self._start_plan_task_verify(task_id)
+        elif action == "coordinate":
+            recover = "--recover" in rest.split()
+            self._start_plan_coordinate(recover=recover)
+        elif action == "report":
+            from coder_ai.agent.execution_report import (
+                build_plan_report,
+                build_task_report,
+                format_task_report_text,
+            )
+            from coder_ai.autonomy.config import load_autonomy_settings
+
+            task_id = rest.split()[0].upper() if rest.strip() else ""
+            if task_id:
+                task = plans.plan.task(task_id)
+                if task is None:
+                    raise PlanError(f"No task {task_id} in this plan.")
+                payload = build_task_report(plans.plan, task, model=self.provider.model,
+                                            provider_id=self.provider.info.id)
+                self._show_block(format_task_report_text(payload))
+            else:
+                report = build_plan_report(plans.plan, model=self.provider.model,
+                                           provider_id=self.provider.info.id)
+                lines = [format_task_report_text(item) for item in report.tasks]
+                self._show_block("\n\n".join(lines))
+            self._note(f"Autonomy: {load_autonomy_settings().level}", "dim")
         if plans.save_error:
             self._note(f"The plan could not be saved ({plans.save_error}); it is kept for this run only.")
+
+    @staticmethod
+    def _parse_plan_task_flags(rest: str) -> tuple[str, bool]:
+        """Return a task id and whether --recover was requested."""
+        parts = [part for part in rest.split() if part and not part.startswith("--")]
+        recover = "--recover" in rest.split()
+        if not parts:
+            raise PlanError("Give a task id, for example T1.")
+        return parts[0].upper(), recover
+
+    def _require_plan_execution(self) -> None:
+        """Refuse task execution when autonomy or tools block it."""
+        from coder_ai.autonomy.config import load_autonomy_settings
+        from coder_ai.autonomy.levels import allows_task_execution
+
+        if not allows_task_execution(load_autonomy_settings().level):
+            raise PlanError(
+                "Autonomy is suggest-only: task execution is disabled in the terminal. "
+                "Use `coder autonomy set approve_each_action`, or change tasks with /plan task.")
+        if not self.tools_active():
+            raise PlanError(
+                "Project tools are not available for the active model. "
+                "Wait for the tool-capable check, use /model to pick a verified model, "
+                "or run `coder models test-tools`.")
+        if self._plan_run_cancel is not None:
+            raise PlanError("A plan task is already running. Press Esc to cancel it first.")
+
+    def _set_activity(self, detail: str, state: str = "") -> None:
+        """Update the status line with a short activity description."""
+        self._activity_detail = detail
+        self.query_one("#status", Static).update(self.status_line(state))
+
+    def _clear_activity(self, state: str = "connected") -> None:
+        """Clear the activity suffix on the status line."""
+        self._activity_detail = ""
+        self.query_one("#status", Static).update(self.status_line(state))
+
+    def _start_plan_task_run(self, task_id: str, *, recover: bool) -> None:
+        """Run one plan task in a background worker."""
+        self._require_plan_execution()
+        from coder_ai.ui.presenter import task_run_intro
+
+        self._plan_run_cancel = threading.Event()
+        self._note(task_run_intro(task_id, recover=recover), "cyan")
+        self._set_activity(f"task {task_id}: running", "task run")
+        self.query_one("#prompt", Input).disabled = True
+        self.run_plan_task_worker(task_id, recover, self._plan_run_cancel)
+
+    def _start_plan_task_verify(self, task_id: str) -> None:
+        """Verify one task in the background."""
+        if self._busy():
+            raise PlanError(f"Busy: {self._busy()}.")
+        self._note(f"Task {task_id}: running deterministic verification…", "dim")
+        self.verify_plan_task_worker(task_id)
+
+    def _start_plan_coordinate(self, *, recover: bool) -> None:
+        """Coordinate the plan sequentially."""
+        self._require_plan_execution()
+        self._plan_run_cancel = threading.Event()
+        self._note("Coordinating plan tasks in dependency order (sequential). Press Esc to cancel "
+                   "after the current step.", "cyan")
+        self._set_activity("plan: coordinating", "coordinate")
+        self.query_one("#prompt", Input).disabled = True
+        self.coordinate_plan_worker(recover, self._plan_run_cancel)
+
+    @work(thread=True, exclusive=True, group="plan-run")
+    def run_plan_task_worker(self, task_id: str, recover: bool, cancel: threading.Event) -> None:
+        """Execute one plan task and post stage summaries to the conversation."""
+        from coder_ai.ui.presenter import summarize_task_run_result
+
+        plans = self.plans
+
+        def on_progress(text: str) -> None:
+            if text.strip():
+                self.call_from_thread(self._note, text.strip(), "dim")
+
+        def approver(request: ApprovalRequest) -> bool:
+            self.call_from_thread(self._set_activity, f"task {task_id}: awaiting approval")
+            approved = self._approve_from_thread(request)
+            self.call_from_thread(self._set_activity, f"task {task_id}: running")
+            return approved
+
+        try:
+            self.models.check_local(self.provider.model)
+            result = plans.run_task(
+                task_id,
+                self.provider,
+                self.provider.model,
+                self.tools.registry,
+                approver,
+                self.capability,
+                recover=recover,
+                cancel=cancel,
+                verify=True,
+                apply_supervisor=True,
+                on_event=on_progress,
+            )
+            for line in summarize_task_run_result(result):
+                self.call_from_thread(self._note, line, "cyan")
+        except (PlanError, ProviderError) as error:
+            self.call_from_thread(self._note, str(error), "bold red")
+        finally:
+            self.call_from_thread(self._plan_run_finished)
+
+    @work(thread=True, exclusive=True, group="plan-verify")
+    def verify_plan_task_worker(self, task_id: str) -> None:
+        """Run verification for one task."""
+        try:
+            outcome = self.plans.verify_task(task_id)
+            from coder_ai.ui.presenter import format_verification
+
+            self.call_from_thread(
+                self._note,
+                f"Task {task_id}: {format_verification(outcome.verification)}",
+                "cyan" if outcome.verification.status == "passed" else "yellow",
+            )
+        except PlanError as error:
+            self.call_from_thread(self._note, str(error), "bold red")
+        finally:
+            self.call_from_thread(self._update_plan_status)
+
+    @work(thread=True, exclusive=True, group="plan-coordinate")
+    def coordinate_plan_worker(self, recover: bool, cancel: threading.Event) -> None:
+        """Run sequential coordination and summarize the report."""
+
+        def approver(request: ApprovalRequest) -> bool:
+            self.call_from_thread(self._set_activity, "coordinate: awaiting approval")
+            approved = self._approve_from_thread(request)
+            self.call_from_thread(self._set_activity, "coordinate: running")
+            return approved
+
+        from coder_ai.ui.presenter import coordination_summary
+
+        try:
+            outcome = self.plans.coordinate_plan(
+                self.provider,
+                self.provider.model,
+                self.tools.registry,
+                approver,
+                self.capability,
+                recover=recover,
+                cancel=cancel,
+            )
+            self.call_from_thread(self._note, coordination_summary(outcome.report), "cyan")
+        except (PlanError, ProviderError) as error:
+            self.call_from_thread(self._note, str(error), "bold red")
+        finally:
+            self.call_from_thread(self._plan_run_finished)
+
+    def _plan_run_finished(self) -> None:
+        """Re-enable the prompt after a plan task or coordination run."""
+        self._plan_run_cancel = None
+        self._clear_activity("connected")
+        self._update_plan_status()
+        self._update_context_status()
+        prompt_input = self.query_one("#prompt", Input)
+        prompt_input.disabled = False
+        prompt_input.focus()
 
     def _start_planning(self, action: str, text: str) -> None:
         """Check the arguments, then plan with the model in a worker thread."""
@@ -1060,6 +1275,8 @@ class CoderApp(App):
             conversation.write(Text(f"Tool requested: {event.tool or '(invalid)'} {arguments}",
                                     style="magenta"))
         elif event.kind == EVENT_RUNNING:
+            self._activity_detail = f"tool: {event.tool}"
+            self.query_one("#status", Static).update(self.status_line("tools"))
             conversation.write(Text(f"Running {event.tool}...", style="dim"))
         elif event.kind == EVENT_RESULT and event.result is None:
             style = "bold green" if event.text.startswith("Approved") else "bold red"
@@ -1101,7 +1318,7 @@ class CoderApp(App):
         name = self.provider.info.name
         state = f"connection error, check {name}" if outcome.error and name in outcome.error \
             else "connected"
-        self.query_one("#status", Static).update(self.status_line(state))
+        self._clear_activity(state)
         if self.context is not None:
             self._context_notice()
         prompt_input = self.query_one("#prompt", Input)
@@ -1117,6 +1334,9 @@ class CoderApp(App):
             self._plan_cancel.set()
             self._note("Cancelling planning; the model's reply will be discarded and your "
                        "request kept.")
+        if self._plan_run_cancel is not None and not self._plan_run_cancel.is_set():
+            self._plan_run_cancel.set()
+            self._note("Cancelling after the current tool step…")
         if self._turn is not None and not self._turn.cancel.is_set():
             self._turn.cancel.set()
             self._note("Stopping after the current step...")
@@ -1130,8 +1350,44 @@ class CoderApp(App):
             self._chat_worker.cancel()
         if self._plan_cancel is not None:
             self._plan_cancel.set()
+        if self._plan_run_cancel is not None:
+            self._plan_run_cancel.set()
         if self._turn is not None:
             self._turn.cancel.set()
+        self._activity_detail = ""
+
+    def action_history_back(self) -> None:
+        """Recall an earlier prompt when the input field is focused."""
+        prompt_input = self.query_one("#prompt", Input)
+        if prompt_input.disabled or not self._prompt_history:
+            return
+        if self._history_cursor < 0:
+            self._history_cursor = len(self._prompt_history)
+        if self._history_cursor > 0:
+            self._history_cursor -= 1
+            prompt_input.value = self._prompt_history[self._history_cursor]
+
+    def action_history_forward(self) -> None:
+        """Move forward in prompt history."""
+        prompt_input = self.query_one("#prompt", Input)
+        if prompt_input.disabled or self._history_cursor < 0:
+            return
+        if self._history_cursor < len(self._prompt_history) - 1:
+            self._history_cursor += 1
+            prompt_input.value = self._prompt_history[self._history_cursor]
+        else:
+            self._history_cursor = -1
+            prompt_input.value = ""
+
+    def _remember_prompt(self, prompt: str) -> None:
+        """Store a submitted prompt for Up/Down history."""
+        if self._prompt_history and self._prompt_history[-1] == prompt:
+            self._history_cursor = -1
+            return
+        self._prompt_history.append(prompt)
+        if len(self._prompt_history) > 200:
+            self._prompt_history.pop(0)
+        self._history_cursor = -1
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         """Send a submitted prompt to the local AI."""
@@ -1142,6 +1398,7 @@ class CoderApp(App):
 
         if self.context is not None and prompt.split()[0].lower() in COMMANDS:
             event.input.clear()
+            self._remember_prompt(prompt)
             self.handle_command(prompt)
             return
 
@@ -1160,12 +1417,10 @@ class CoderApp(App):
 
         self.conversation_history.append(f"You:\n{prompt}")
 
+        self._remember_prompt(prompt)
         event.input.clear()
         event.input.disabled = True
-
-        self.query_one("#status", Static).update(
-            self.status_line("thinking...")
-        )
+        self._set_activity("chat", "thinking...")
 
         if self.tools_active():
             self.run_tool_turn(prompt)
@@ -1252,7 +1507,7 @@ class CoderApp(App):
                 if isinstance(event, TextDelta):
                     if not view.started:
                         conversation.write(Text(f"{self.model_label}:", style="bold green"))
-                        self.query_one("#status", Static).update(self.status_line("generating..."))
+                        self._set_activity("streaming answer", "generating...")
                     view.add(event.text)
                 elif isinstance(event, StreamEnd):
                     self._chat_worker = None  # Complete: Escape no longer stops this answer.
@@ -1265,6 +1520,7 @@ class CoderApp(App):
                     self.conversation_history.append(f"{self.model_label}:\n{response}")
                     self.query_one("#status", Static).update(self.status_line("connected"))
                     self._context_notice()
+                    self._clear_activity("connected")
         except asyncio.CancelledError:
             closing = not self._chat_stop_requested  # Shutdown: the widgets may be gone.
             if not closing:
@@ -1272,20 +1528,18 @@ class CoderApp(App):
                 self._note("Stopped: the answer was cut short and not saved to the conversation."
                            if view.started else "Stopped before the model answered; nothing "
                            "was saved.")
-                self.query_one("#status", Static).update(self.status_line("connected"))
+                self._clear_activity("connected")
             raise
         except StreamInterrupted as error:
             view.finish()
             self._note(f"Interrupted: {error} The partial answer above was not saved.",
                        "bold red")
-            self.query_one("#status", Static).update(
-                self.status_line(f"connection error, check {self.provider.info.name}"))
+            self._clear_activity(f"connection error, check {self.provider.info.name}")
         except Exception as error:  # Shown like the non-streaming path; the app keeps running.
             view.finish()
             conversation.write("[bold red]Connection Error:[/bold red]")
             conversation.write(Text(str(error)))
-            self.query_one("#status", Static).update(
-                self.status_line(f"connection error, check {self.provider.info.name}"))
+            self._clear_activity(f"connection error, check {self.provider.info.name}")
         finally:
             self._chat_worker = None
             if not closing:

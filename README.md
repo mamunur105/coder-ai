@@ -129,7 +129,7 @@ coder --version
 coder --help
 ```
 
-In the terminal, type a request and press **Enter**. The answer appears as the model writes it; press **Esc** to stop it. A stopped answer stays on screen but is not saved to the conversation memory. Press **Ctrl+Q** to exit. Type `/help` for the context commands described in [Project and conversation context](#project-and-conversation-context), and `/plan help` for [planning](#planning-and-task-tracking).
+In the terminal, type a request and press **Enter**. The answer appears as the model writes it; press **Esc** to stop it. A stopped answer stays on screen but is not saved to the conversation memory. **Up/Down** recalls earlier prompts. Press **Ctrl+Q** to exit. Type `/help` for the context commands described in [Project and conversation context](#project-and-conversation-context), `/plan help` for [planning](#planning-and-task-tracking), and `/reviewers` for external CLI reviewer availability. With an approved plan and a tool-capable model, `/plan run T1` executes one task with the same per-call approvals as the CLI.
 
 Without installing, you can also run `python coder.py` or `PYTHONPATH=src python -m coder_ai` from the repository root, as long as the dependencies are installed.
 
