@@ -244,3 +244,21 @@ Read-only tools still record one `policy.allowed` event per call. Phase 4.3 adde
 3. `/reviewers` lists CLI reviewer probes without network egress.
 4. Esc stops streaming, tool turns, planning and plan task runs without corrupting saved plan state.
 5. Up/Down recall prompt history.
+
+## 17. Ollama structured tool calling (live models)
+
+**Partially run (2026-12-14, macOS, Apple M2 Pro, Ollama 0.40.18, Python 3.12).** Automated contract tests: `tests/test_providers.py`, `tests/test_tool_validation.py`, `tests/test_tools.py`. **Not run:** project-tool workflow in a disposable folder (blocked until a model reaches `verified`).
+
+| # | Check | Command / action | Expected | Result (2026-12-14) |
+|---|---|---|---|---|
+| O1 | Request wire format | Inspect `tests/test_providers.py::OllamaProviderTests::test_successful_generation_and_wire_format` | `tools` array on `/api/chat`, `stream: false`, schemas match `ToolSpec.parameters_schema()` | Pass (automated) |
+| O2 | Parser rejects text | `tests/test_providers.py::test_text_only_tool_call_is_not_a_call` | JSON in `content` is not a call | Pass (automated) |
+| O3 | Basic inference | `ollama run qwen2.5-coder:7b` and `:3b` with a one-line prompt | Model answers | Pass (live) |
+| O4 | Tool test 7b | `coder models test-tools qwen2.5-coder:7b --refresh` (twice) | Same status both runs | `text_only` both times (~4.5s) |
+| O5 | Tool test 3b | `coder models test-tools qwen2.5-coder:3b --refresh` (twice) | Same status both runs | `text_only` both times (~8s) |
+| O6 | Raw API shape | `POST /api/chat` with `tools` and the validation prompt | If the model supports tools, `message.tool_calls` is set | **Fail:** only `message.content` contains JSON; no `tool_calls` (live curl + httpx) |
+| O7 | Project tools | In temp project, tool-capable model lists/reads/writes files with approvals | Tools run only after `verified` | **Not run** — no `verified` model installed |
+
+**Root cause (live O6):** `qwen2.5-coder:7b` and `:3b` emit tool-call-shaped JSON in `message.content` but Ollama 0.40.18 does not populate `message.tool_calls`. CODER AI correctly classifies this as `text_only` and does not parse assistant text into executable calls.
+
+**If a future model passes O4/O5:** run O7 in a disposable directory (not this repository): `list_files`, `read_file`, `create_file` → `index.php`, read back, `edit_file`, confirm contents; ensure write tools still require approval.

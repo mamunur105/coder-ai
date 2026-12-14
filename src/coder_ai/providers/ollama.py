@@ -8,6 +8,7 @@ provider interface.
 """
 
 import dataclasses
+import json
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
@@ -159,6 +160,21 @@ def tool_definition(spec: ToolSpec) -> dict[str, Any]:
                          "parameters": spec.parameters_schema()}}
 
 
+def coerce_tool_arguments(raw: object) -> object:
+    """Return JSON-parsed arguments when Ollama sends function.arguments as a string.
+
+    Only structured ``tool_calls`` entries are coerced; assistant text is never parsed here.
+    """
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text:
+            try:
+                return json.loads(text)
+            except json.JSONDecodeError:
+                return raw
+    return raw
+
+
 def parse_tool_calls(message: dict[str, Any]) -> tuple[list[ToolCall], str | None]:
     """Return calls from message['tool_calls'] only, plus any format problem.
 
@@ -176,7 +192,8 @@ def parse_tool_calls(message: dict[str, Any]) -> tuple[list[ToolCall], str | Non
         if not isinstance(function, dict):
             calls.append(ToolCall(None, None, index))  # type: ignore[arg-type]
             continue
-        calls.append(ToolCall(function.get("name"), function.get("arguments"), index))
+        arguments = coerce_tool_arguments(function.get("arguments"))
+        calls.append(ToolCall(function.get("name"), arguments, index))
     return calls, None
 
 

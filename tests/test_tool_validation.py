@@ -30,6 +30,7 @@ from coder_ai.tools.validation import (
     VERIFIED,
     ValidationResult,
     classify_reply,
+    text_only_reason,
     validate_tool_calling,
 )
 from coder_ai.tools.validation_store import ValidationStore
@@ -51,6 +52,12 @@ class ClassifyReplyTests(unittest.TestCase):
         """Accept a schema-valid structured call."""
         self.assertEqual(classify_reply(reply_from_message(GOOD))[0], ATTEMPT_STRUCTURED)
 
+    def test_string_arguments_in_structured_call(self) -> None:
+        """Accept JSON string arguments inside message.tool_calls (Ollama wire format)."""
+        message = reply(calls=[{"function": {"name": "report_ready",
+                                               "arguments": '{"status": "ok"}'}}])
+        self.assertEqual(classify_reply(reply_from_message(message))[0], ATTEMPT_STRUCTURED)
+
     def test_text_representations_are_never_calls(self) -> None:
         """Treat JSON, Markdown, <tool_call> and prose as text."""
         for content in ('{"name": "report_ready", "arguments": {"status": "ok"}}',
@@ -69,7 +76,6 @@ class ClassifyReplyTests(unittest.TestCase):
             structured(status=5),
             structured(status="ok", extra=True),
             structured(),
-            reply(calls=[{"function": {"name": "report_ready", "arguments": '{"status": "ok"}'}}]),
         ]
         for message in cases:
             with self.subTest(message=str(message)[:40]):
@@ -82,6 +88,14 @@ class ClassifyReplyTests(unittest.TestCase):
         """Treat a plain answer, with or without an empty list, as no call."""
         self.assertEqual(classify_reply(reply_from_message(reply("Ready.")))[0], "no_call")
         self.assertEqual(classify_reply(reply_from_message(reply("Ready.", calls=[])))[0], "no_call")
+
+    def test_text_only_reason_mentions_missing_tool_calls_field(self) -> None:
+        """Explain when Ollama returns JSON in content without message.tool_calls."""
+        body = '{"name": "report_ready", "arguments": {"status": "ok"}}'
+        chat = reply_from_message(reply(body))
+        reason = text_only_reason(chat, "Ollama")
+        self.assertIn("message.tool_calls", reason)
+        self.assertNotIn("execute", reason.lower())
 
 
 class ValidatorTests(unittest.TestCase):

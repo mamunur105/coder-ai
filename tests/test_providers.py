@@ -240,6 +240,14 @@ class OllamaAdapterTests(NoNetworkTestCase):
         for key in ("options", "format", "tools", "keep_alive"):
             self.assertNotIn(key, payload)
 
+    def test_structured_tool_calls_with_string_arguments(self) -> None:
+        """Parse JSON string arguments inside a structured tool_calls entry."""
+        calls = [{"function": {"name": "echo", "arguments": '{"text": "hi"}'}}]
+        with mock.patch("httpx.post", return_value=response(
+                {"message": {"role": "assistant", "content": "", "tool_calls": calls}})):
+            reply = self.provider.chat([{"role": "user", "content": "x"}], tools=[ECHO])
+        self.assertEqual(reply.tool_calls, (ToolCall("echo", {"text": "hi"}, 0),))
+
     def test_structured_tool_calls(self) -> None:
         """Structured calls are normalized and echoed back unchanged in the history message."""
         calls = [{"function": {"name": "echo", "arguments": {"text": "a"}}},

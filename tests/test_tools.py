@@ -561,8 +561,9 @@ class StructuredCallTests(unittest.TestCase):
             reply(calls=[{"no_function": True}, {"function": {"name": "echo", "arguments": '{"text": "hi"}'}},
                          {"function": {"arguments": {}}}]),
             reply("ok")])
-        self.assertEqual([result.status for result in outcome.results], [STATUS_INVALID] * 3)
-        self.assertEqual(self.recorder.calls, [])
+        self.assertEqual([result.status for result in outcome.results],
+                         [STATUS_INVALID, STATUS_SUCCESS, STATUS_INVALID])
+        self.assertEqual(self.recorder.calls, [{"text": "hi"}])
 
     def test_invalid_arguments_are_reported_to_the_model(self) -> None:
         """Send validation errors back as tool results."""

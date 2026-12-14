@@ -62,6 +62,17 @@ TEST_OPTIONS = GenerationOptions(temperature=0, max_output_tokens=96)
 TEXT_CALL_MARKERS = ("<tool_call>", '"name"', "```", "function_call", "tool_calls")
 
 
+def text_only_reason(reply: ChatReply, provider_name: str) -> str:
+    """Explain a text_only result without weakening the structured-call requirement."""
+    base = (f"The model wrote a tool call as plain text instead of using "
+            f"{provider_name}'s structured tool-call interface.")
+    text = reply.content.strip()
+    if text.startswith("{") and '"name"' in text and "arguments" in text and not reply.tool_calls:
+        return (f"{base} The server's /api/chat reply had JSON in message.content but no "
+                "message.tool_calls field, so CODER AI cannot treat it as a structured call.")
+    return base
+
+
 @dataclass(frozen=True)
 class ValidationResult:
     """The outcome of one model's structured tool-call test."""
@@ -146,8 +157,7 @@ def _validate(provider: ChatProvider, model: str, unload_after: bool) -> Validat
         if outcome == ATTEMPT_INVALID:
             return finish(FAILED, detail)
         if outcome == ATTEMPT_TEXT:
-            return finish(TEXT_ONLY, "The model wrote a tool call as plain text instead of using "
-                                     f"{provider.info.name}'s structured tool-call interface.")
+            return finish(TEXT_ONLY, text_only_reason(reply, provider.info.name))
 
     passed = attempts.count(ATTEMPT_STRUCTURED)
     if passed == len(TEST_PROMPTS):
